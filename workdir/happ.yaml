@@ -1,0 +1,15 @@
+manifest_version: "0"
+name: battleship
+description: Two-player peer-to-peer Battleship with commit-reveal fairness proofs.
+roles:
+  - name: battleship
+    provisioning:
+      strategy: create
+      deferred: false
+    dna:
+      path: ../dnas/battleship/workdir/battleship.dna
+      modifiers:
+        network_seed: ~
+        properties: ~
+      installed_hash: ~
+      clone_limit: 0

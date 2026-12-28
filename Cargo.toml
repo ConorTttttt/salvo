@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+  "dnas/battleship/zomes/integrity/battleship_integrity",
+  "dnas/battleship/zomes/coordinator/battleship",
+  "tests",
+]
+
+[workspace.dependencies]
+# Pinned to the pairing shipped by holonix main-0.6 (holochain 0.6.3).
+# hdk 0.6.3 depends on hdi =0.7.3; keep these two in lockstep.
+hdi = "=0.7.3"
+hdk = "=0.6.3"
+serde = { version = "1", features = ["derive"] }
+# The `hdk_entry_helper` macro expands to code that names this crate directly,
+# so every zome must depend on it even though hdi re-exports the types.
+holochain_serialized_bytes = "=0.0.57"
+# Pure-Rust SHA-256. Holochain 0.6 exposes no SHA-256 host function
+# (hdi::hash offers only hash_entry/hash_action, which are Blake2b), so the
+# commit-reveal digest is computed in wasm.
+sha2 = { version = "0.10", default-features = false }
+battleship_integrity = { path = "dnas/battleship/zomes/integrity/battleship_integrity" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1

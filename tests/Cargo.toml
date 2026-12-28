@@ -1,0 +1,28 @@
+[package]
+name = "battleship_tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "battleship_tests"
+path = "src/battleship.rs"
+
+[dependencies]
+battleship_integrity = { workspace = true }
+battleship = { path = "../dnas/battleship/zomes/coordinator/battleship" }
+
+[dev-dependencies]
+# `sweettest` brings in the test conductor and swaps sqlite-encrypted for plain
+# sqlite, so default features are off. The two that must be added back by hand
+# are the wasm engine and a network transport - without `transport-iroh`
+# kitsune2 is built with no transport factory at all.
+holochain = { version = "=0.6.3", default-features = false, features = [
+  "sweettest",
+  "wasmer_sys",
+  "transport-iroh",
+] }
+holochain_types = "=0.6.3"
+holo_hash = "=0.6.3"
+tokio = { version = "1", features = ["full"] }
+serde = { workspace = true }

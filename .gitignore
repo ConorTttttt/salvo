@@ -1,0 +1,14 @@
+target/
+.cargo/registry/
+node_modules/
+dist/
+*.happ
+*.dna
+*.webhapp
+.hc*
+
+# hc sandbox artifacts
+.hc_auth
+
+ui/dist.zip
+sweep.timestamp

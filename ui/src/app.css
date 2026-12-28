@@ -1,0 +1,260 @@
+/* Battleship-specific layout. Tokens + primitives come from kit.css. */
+
+.app-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.7rem 1.25rem;
+  background: color-mix(in oklab, var(--bg-elev) 88%, transparent);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.app-header .zone {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.app-header strong {
+  letter-spacing: -0.01em;
+}
+#live-dot {
+  background: var(--text-faint);
+  box-shadow: none;
+}
+#live-dot.online {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ok) 25%, transparent);
+}
+
+.workspace {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.identicon-slot,
+#guest-preview {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  flex: none;
+  display: inline-flex;
+  overflow: hidden;
+  background: var(--panel-2);
+}
+
+.board-frame {
+  display: inline-block;
+  padding: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.board-frame canvas {
+  display: block;
+  border-radius: var(--radius-sm);
+}
+
+.boards {
+  display: flex;
+  gap: 1.5rem;
+  flex-wrap: wrap;
+}
+.board h4 {
+  margin: 0 0 0.5rem;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.legend {
+  display: flex;
+  gap: 1.1rem;
+  margin-top: 0.75rem;
+  font-size: 0.8rem;
+  color: var(--text-dim);
+}
+.legend span {
+  display: inline-flex;
+  align-items: center;
+}
+.legend .mk {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  margin-right: 0.35rem;
+  vertical-align: baseline;
+}
+.legend .mk.hit {
+  background: var(--danger);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--danger) 25%, transparent);
+}
+.legend .mk.miss {
+  background: transparent;
+  border: 2px solid var(--text-dim);
+}
+.legend .mk.pending {
+  background: var(--warn);
+  box-shadow: 0 0 0 0 color-mix(in oklab, var(--warn) 55%, transparent);
+  animation: legend-pulse 1.4s ease-out infinite;
+}
+@keyframes legend-pulse {
+  to {
+    box-shadow: 0 0 0 6px color-mix(in oklab, var(--warn) 0%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .legend .mk.pending {
+    animation: none;
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--warn) 35%, transparent);
+  }
+}
+
+kbd {
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 0 5px;
+  font: 0.8em var(--mono, ui-monospace, "SF Mono", Menlo, monospace);
+}
+
+.log-row {
+  display: flex;
+  gap: 0.6rem;
+  align-items: baseline;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.86rem;
+}
+.log-row:last-child {
+  border-bottom: none;
+}
+.log-row time {
+  color: var(--text-faint);
+  font-size: 0.78rem;
+  white-space: nowrap;
+  flex: none;
+  min-width: 4.5rem;
+}
+
+#verification h4 {
+  margin: 0.9rem 0 0.3rem;
+  font-size: 0.9rem;
+}
+#verification ul {
+  margin: 0.3rem 0;
+}
+#verification .bad {
+  color: var(--danger);
+}
+
+.hidden {
+  display: none !important;
+}
+
+@media (max-width: 820px) {
+  .app-header {
+    gap: 0.5rem;
+  }
+  .boards {
+    gap: 1rem;
+  }
+}
+
+/* --- play boards: target grid is the primary surface ------------------ */
+.boards {
+  align-items: flex-start;
+}
+.board.primary {
+  order: 0;
+}
+.board.secondary {
+  order: 1;
+}
+.board .row.between {
+  margin-bottom: 0.5rem;
+}
+
+/* The frame stays a neutral surface. Whose-turn is shown by the banner
+   above it and a thin accent edge — never a whole-board tint (which crushes
+   grid-line and hit-marker contrast). */
+#target-frame {
+  transition: border-color 0.15s ease;
+  border-color: var(--border);
+}
+#target-frame.your-turn {
+  border-color: var(--accent);
+}
+#target-frame.waiting canvas {
+  cursor: not-allowed;
+}
+
+/* turn / phase banner across the top of the target grid */
+.grid-banner {
+  display: block;
+  margin-bottom: 0.5rem;
+  padding: 0.4rem 0.7rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.82rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text-dim);
+}
+.grid-banner:empty {
+  display: none;
+}
+.grid-banner.you {
+  color: var(--ok);
+  border-color: color-mix(in oklab, var(--ok) 45%, var(--border));
+  background: color-mix(in oklab, var(--ok) 12%, transparent);
+}
+.grid-banner.wait {
+  color: var(--warn);
+  border-color: color-mix(in oklab, var(--warn) 45%, var(--border));
+  background: color-mix(in oklab, var(--warn) 12%, transparent);
+}
+
+#fleet-status:empty {
+  display: none;
+}
+#fleet-status {
+  margin-top: 0.5rem;
+  color: var(--text-dim);
+}
+
+/* --- collapsible activity ------------------------------------------- */
+.activity-head {
+  width: 100%;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  color: inherit;
+}
+.activity-head:hover #activity-caret {
+  color: var(--text);
+}
+#activity.collapsed #log {
+  display: none;
+}
+#activity.collapsed #activity-caret {
+  transform: rotate(-90deg);
+  display: inline-block;
+}
+
+@media (max-width: 900px) {
+  .board.secondary canvas {
+    max-width: 100%;
+  }
+}

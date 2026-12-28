@@ -1,0 +1,7 @@
+manifest_version: "0"
+name: battleship
+ui:
+  # a .zip of ui/dist — produced by `npm run package` in ui/
+  path: ../ui/dist.zip
+happ:
+  path: ./battleship.happ

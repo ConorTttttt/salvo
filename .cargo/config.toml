@@ -1,0 +1,11 @@
+# Zome wasm runs inside Holochain's wasmer host, not a browser, so getrandom
+# has no platform backend of its own. The HDK registers a custom one
+# (`__getrandom_v03_custom` in hdk::lib) that calls through to the host's
+# random_bytes. Selecting it here rather than via an env var means every
+# `cargo build --target wasm32-unknown-unknown` picks it up, including the
+# one sweettest runs when it compiles the zomes.
+#
+# Scoped to the wasm target on purpose: native test builds use the real OS
+# backend and must not see this flag.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", "getrandom_backend=\"custom\""]

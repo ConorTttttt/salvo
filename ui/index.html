@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Battleship</title>
+    <script>
+      // Apply the theme before first paint (design brief §2.3) so there is no
+      // flash of the wrong palette. Must match `src/theme.ts` exactly.
+      try {
+        var t = localStorage.getItem("battleship:theme");
+        if (t !== "light" && t !== "dark") {
+          t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        }
+        document.documentElement.dataset.theme = t;
+      } catch (_) {
+        document.documentElement.dataset.theme = "dark";
+      }
+    </script>
+  </head>
+  <body>
+    <header class="app-header">
+      <div class="zone left">
+        <span class="dot" id="live-dot"></span>
+        <strong>Battleship</strong>
+        <span id="role-pills" class="row wrap"></span>
+      </div>
+      <div class="zone right">
+        <span class="peer" id="peer"><span class="dot"></span><span id="peer-text">connecting…</span></span>
+        <button class="ghost tiny" id="theme-toggle" title="Toggle theme" aria-label="Toggle theme">☾</button>
+        <span id="self-badge"></span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- 1. Lobby -->
+      <section class="panel" id="lobby">
+        <div class="empty-hero" id="lobby-hero">
+          <strong>No game yet</strong>
+          <span class="muted">Invite an opponent by their agent key, or paste a game hash you were sent.</span>
+        </div>
+        <div class="stack" style="margin-top:1rem">
+          <div class="field">
+            <span>Opponent agent key</span>
+            <div class="row">
+              <input id="guest-key" class="grow mono" placeholder="uhCAk…" />
+              <span id="guest-preview" class="identicon-slot" aria-hidden="true"></span>
+              <button id="invite" class="primary">Invite</button>
+            </div>
+          </div>
+          <div class="field">
+            <span>Game hash to join</span>
+            <div class="row">
+              <input id="invite-hash" class="grow mono" placeholder="uhCkk…" />
+              <button id="join" class="secondary">Join game</button>
+            </div>
+          </div>
+          <div id="my-games" class="stack tight"></div>
+        </div>
+      </section>
+
+      <!-- Friends (local, this device) -->
+      <section class="panel" id="friends-panel">
+        <div class="row between">
+          <h4 class="muted">Friends</h4>
+          <span class="faint small">saved on this device</span>
+        </div>
+        <div id="friends-list" class="row wrap" style="margin:.6rem 0"></div>
+        <div class="field">
+          <span>Add a friend by agent key</span>
+          <div class="row">
+            <input id="friend-key" class="grow mono" placeholder="uhCAk…" />
+            <input id="friend-name" placeholder="name" style="min-width:8rem" />
+            <button id="friend-add">Add</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Game history -->
+      <section class="panel" id="history-panel">
+        <h4 class="muted">Game history</h4>
+        <div id="history-list" class="stack tight" style="margin-top:.6rem"></div>
+      </section>
+
+      <!-- 2. Setup -->
+      <section class="panel hidden" id="setup">
+        <div class="row between">
+          <h3>Position your fleet</h3>
+          <span id="setup-status"></span>
+        </div>
+        <p class="muted small" style="margin:.4rem 0 1rem">
+          Click a ship to pick it up, move the pointer, click to drop.
+          <kbd>R</kbd> or right-click rotates. Only the SHA-256 of the final
+          layout is published — the layout stays in this tab until the game ends.
+        </p>
+        <div class="board-frame">
+          <canvas id="setup-board"></canvas>
+        </div>
+        <div class="row wrap" style="margin-top:1rem">
+          <button id="rotate">Rotate <kbd>R</kbd></button>
+          <button id="shuffle">Shuffle</button>
+          <button id="commit" class="primary">Lock in board</button>
+          <span class="muted small" id="setup-hint"></span>
+        </div>
+      </section>
+
+      <!-- 3–5. Play -->
+      <section class="panel hidden" id="play">
+        <h3 id="play-title">Play</h3>
+        <div id="opponent-line" class="row small muted" style="margin:.35rem 0 1rem"></div>
+        <div class="boards">
+          <div class="board primary">
+            <h4>Target grid</h4>
+            <div id="target-hint" class="grid-banner"></div>
+            <div class="board-frame" id="target-frame"><canvas id="target-board"></canvas></div>
+            <div class="legend small">
+              <span><i class="mk hit"></i> hit</span>
+              <span><i class="mk miss"></i> miss</span>
+              <span><i class="mk pending"></i> awaiting answer</span>
+            </div>
+          </div>
+          <div class="board secondary">
+            <h4 class="muted">Your fleet <span class="muted">— incoming fire</span></h4>
+            <div class="board-frame"><canvas id="my-board"></canvas></div>
+            <div id="fleet-status" class="small muted"></div>
+          </div>
+        </div>
+        <div class="row wrap" style="margin-top:1rem">
+          <button id="reveal" class="primary hidden">Reveal my board</button>
+          <button id="verify" class="secondary hidden">Verify game</button>
+          <button id="new-game" class="ghost hidden">← New game</button>
+        </div>
+      </section>
+
+      <!-- Verification report -->
+      <section class="panel hidden" id="verification"></section>
+
+      <!-- Activity -->
+      <section class="panel" id="activity">
+        <button class="row between activity-head" id="activity-toggle" aria-expanded="true">
+          <strong class="muted">Activity</strong>
+          <span class="faint" id="activity-caret">▾</span>
+        </button>
+        <div id="log" class="stack tight" style="margin-top:.5rem"></div>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
