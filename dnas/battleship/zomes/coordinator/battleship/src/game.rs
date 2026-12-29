@@ -1,13 +1,14 @@
-//! Game lifecycle: invites, board commitments, and reading back the full
-//! state of a game from the DHT.
+//! Game lifecycle: invites, board commitments, endings, and reading back the
+//! full state of a game from the DHT.
 //!
-//! All the rules that need to look at history live in this zome rather than in
-//! validation, because validation may not read the DHT. See the module docs on
-//! `battleship_integrity::validate` for the split.
+//! The rules themselves live in [`crate::replay`]; this module gathers the
+//! records it judges, and refuses moves it would not accept.
 
 use battleship_integrity::*;
 use hdk::prelude::*;
 
+use crate::lobby::withdraw_ready;
+use crate::replay::*;
 use crate::signals::{notify, BattleshipSignal};
 
 // ---------------------------------------------------------------------------
@@ -21,10 +22,12 @@ pub enum GameStatus {
     WaitingForBoards,
     /// Both boards are sealed; players are firing.
     InProgress,
-    /// Someone has sunk the whole enemy fleet. Players should now reveal.
+    /// The game is over; see `ended_by`. Players should now reveal.
     Reveal,
-    /// Both players have revealed. The game can be verified end to end.
+    /// The game is over and both players have revealed.
     Complete,
+    /// Called off before it started. There is nothing to reveal.
+    Cancelled,
 }
 
 /// One shot and, once the defender has answered, its outcome.
@@ -35,6 +38,8 @@ pub struct ShotRecord {
     pub coordinate: String,
     /// `None` while the defender has not answered yet.
     pub hit: Option<bool>,
+    /// The ship the defender says was hit; `None` for a miss or no answer.
+    pub ship: Option<ShipType>,
     pub shot_hash: ActionHash,
 }
 
@@ -56,6 +61,13 @@ pub struct GameState {
     /// The next turn number to be played.
     pub next_turn: u32,
     pub winner: Option<AgentPubKey>,
+    /// Why the game is over, or `None` while it is not.
+    pub ended_by: Option<EndReason>,
+    pub turn_limit_secs: Option<u32>,
+    /// When `current_turn` runs out of time and may be claimed against.
+    pub turn_deadline: Option<Timestamp>,
+    /// When the winner forfeits if they still have not revealed.
+    pub reveal_deadline: Option<Timestamp>,
     pub host_revealed: bool,
     pub guest_revealed: bool,
     /// When the `GameInvite` was authored — from the action header, for
@@ -69,6 +81,14 @@ pub struct GameState {
 //
 // A `#[hdk_extern]` function takes exactly one argument, so the multi-argument
 // calls in the API are expressed as single input structs.
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateGameInviteInput {
+    pub guest: AgentPubKey,
+    /// Seconds each player has per move, or `None` for no limit.
+    pub turn_limit_secs: Option<u32>,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -90,11 +110,18 @@ pub fn err(msg: impl Into<String>) -> WasmError {
 }
 
 /// Fetch a record from the DHT, failing with a readable message if it is not
-/// found. Uses the network strategy: these records are usually authored by the
-/// other player, so they will not be in the local store.
+/// found.
 pub fn must_get_record(hash: &ActionHash, what: &str) -> ExternResult<Record> {
-    get(hash.clone(), GetOptions::network())?
-        .ok_or_else(|| err(format!("{what} {hash:?} was not found on the DHT")))
+    get_record(hash)?.ok_or_else(|| err(format!("{what} {hash:?} was not found on the DHT")))
+}
+
+/// Game records can never change, so a copy we already hold is as good as the
+/// network's. Only ask the network for ones we do not.
+pub fn get_record(hash: &ActionHash) -> ExternResult<Option<Record>> {
+    match get(hash.clone(), GetOptions::local())? {
+        Some(record) => Ok(Some(record)),
+        None => get(hash.clone(), GetOptions::network()),
+    }
 }
 
 /// Pull a typed app entry out of a record.
@@ -114,6 +141,7 @@ pub struct Players {
     pub host: AgentPubKey,
     pub guest: AgentPubKey,
     pub created_at: Timestamp,
+    pub turn_limit_secs: Option<u32>,
 }
 
 /// Load a game's participants. The host is the author of the `GameInvite`
@@ -125,6 +153,7 @@ pub fn load_players(game_hash: &ActionHash) -> ExternResult<Players> {
         host: record.action().author().clone(),
         guest: invite.guest_agent,
         created_at: record.action().timestamp(),
+        turn_limit_secs: invite.turn_limit_secs,
     })
 }
 
@@ -139,13 +168,86 @@ pub fn opponent_of(players: &Players, me: &AgentPubKey) -> ExternResult<AgentPub
     }
 }
 
-/// Links out of a base, fetched from the network so the other player's
-/// contributions are visible.
-pub fn links_from(base: &ActionHash, link_type: LinkTypes) -> ExternResult<Vec<Link>> {
-    get_links(
-        LinkQuery::try_new(base.clone(), link_type)?,
+/// File a record in its game's collection.
+pub fn link_to_game(game_hash: &ActionHash, record: &ActionHash) -> ExternResult<()> {
+    create_link(
+        game_hash.clone(),
+        record.clone(),
+        LinkTypes::GameToRecord,
+        (),
+    )?;
+    Ok(())
+}
+
+/// Every record of a game that has reached us.
+///
+/// A record that is linked but not here yet is skipped: the replay treats it as
+/// a move not made yet, and a later read will find it.
+pub fn load_facts(game_hash: &ActionHash, players: &Players) -> ExternResult<Facts> {
+    let mut facts = Facts::new(
+        players.host.clone(),
+        players.guest.clone(),
+        players.turn_limit_secs,
+    );
+    let is_player = |agent: &AgentPubKey| agent == &players.host || agent == &players.guest;
+
+    let mut hashes = HashSet::new();
+    for link in get_links(
+        LinkQuery::try_new(game_hash.clone(), LinkTypes::GameToRecord)?,
         GetStrategy::Network,
-    )
+    )? {
+        // Anyone can create a link; strangers' links are noise.
+        if !is_player(&link.author) {
+            continue;
+        }
+        if let Some(hash) = link.target.into_action_hash() {
+            hashes.insert(hash);
+        }
+    }
+
+    for hash in hashes {
+        let Some(record) = get_record(&hash)? else {
+            continue;
+        };
+        let author = record.action().author().clone();
+        if !is_player(&author) {
+            continue;
+        }
+        let Some(entry) = game_entry(&record)? else {
+            continue;
+        };
+        let at = record.action().timestamp();
+
+        // A link can point anywhere, so count an entry only if it names this
+        // game. (A shot result names a shot; the replay matches those up.)
+        macro_rules! file {
+            ($list:ident, $entry:expr) => {
+                facts.$list.push(Fact { author, at, hash, entry: $entry })
+            };
+        }
+        match entry {
+            EntryTypes::BoardCommitment(e) if &e.game_hash == game_hash => file!(commitments, e),
+            EntryTypes::Shot(e) if &e.game_hash == game_hash => file!(shots, e),
+            EntryTypes::ShotResult(e) => file!(results, e),
+            EntryTypes::BoardReveal(e) if &e.game_hash == game_hash => file!(reveals, e),
+            EntryTypes::Resignation(e) if &e.game_hash == game_hash => file!(resignations, e),
+            EntryTypes::TimeoutClaim(e) if &e.game_hash == game_hash => file!(claims, e),
+            _ => {}
+        }
+    }
+    Ok(facts)
+}
+
+/// Decode an entry by its declared type. Guessing from the fields would not do:
+/// a `Resignation` is a `game_hash`, which every other entry has as well.
+fn game_entry(record: &Record) -> ExternResult<Option<EntryTypes>> {
+    let Some(EntryType::App(def)) = record.action().entry_type() else {
+        return Ok(None);
+    };
+    let Some(entry) = record.entry().as_option() else {
+        return Ok(None);
+    };
+    EntryTypes::deserialize_from_type(def.zome_index, def.entry_index, entry)
 }
 
 /// Link targets as action hashes, skipping any target that is not one.
@@ -163,7 +265,11 @@ pub fn link_targets(links: Vec<Link>) -> Vec<ActionHash> {
 /// Propose a game to `guest`. The returned `ActionHash` is the game's identity
 /// for every other call.
 #[hdk_extern]
-pub fn create_game_invite(guest: AgentPubKey) -> ExternResult<ActionHash> {
+pub fn create_game_invite(input: CreateGameInviteInput) -> ExternResult<ActionHash> {
+    let CreateGameInviteInput {
+        guest,
+        turn_limit_secs,
+    } = input;
     let me = my_pub_key()?;
     if guest == me {
         return Err(err("you cannot invite yourself to a game"));
@@ -172,19 +278,23 @@ pub fn create_game_invite(guest: AgentPubKey) -> ExternResult<ActionHash> {
     let game_hash = create_entry(EntryTypes::GameInvite(GameInvite {
         guest_agent: guest.clone(),
         grid_size: GRID_SIZE,
+        turn_limit_secs,
     }))?;
 
     // File the game under the host's key so it shows up in `get_my_games`.
     create_link(me.clone(), game_hash.clone(), LinkTypes::AgentToGame, ())?;
+    // And under the guest's, so `get_pending_invites` finds it even if they
+    // are offline now.
+    create_link(guest.clone(), game_hash.clone(), LinkTypes::InviteToAgent, ())?;
+    withdraw_ready()?;
 
-    // Nudge the guest's UI. Fire-and-forget: if they are offline they will
-    // still find the invite once they open the game hash, and the host can
-    // always re-send by inviting again.
+    // Nudge the guest's UI. Fire-and-forget: the link above is the record.
     notify(
         &guest,
         BattleshipSignal::Invited {
             game_hash: game_hash.clone(),
             host: me,
+            turn_limit_secs,
         },
     );
 
@@ -196,6 +306,7 @@ pub fn create_game_invite(guest: AgentPubKey) -> ExternResult<ActionHash> {
 /// There is no separate acceptance entry: accepting means filing the game
 /// under your own agent key, which is what makes it appear in your game list
 /// and marks you as having joined. Returns the hash of that link's action.
+/// Accepting twice is harmless.
 #[hdk_extern]
 pub fn accept_invite(invite_hash: ActionHash) -> ExternResult<ActionHash> {
     let me = my_pub_key()?;
@@ -205,7 +316,21 @@ pub fn accept_invite(invite_hash: ActionHash) -> ExternResult<ActionHash> {
         return Err(err("this invite was addressed to a different agent"));
     }
 
-    create_link(me, invite_hash, LinkTypes::AgentToGame, ())
+    for link in get_links(
+        LinkQuery::try_new(me.clone(), LinkTypes::AgentToGame)?,
+        GetStrategy::Local,
+    )? {
+        if link.target.clone().into_action_hash().as_ref() == Some(&invite_hash) {
+            return Ok(link.create_link_hash);
+        }
+    }
+    if get_game_state(invite_hash.clone())?.ended_by.is_some() {
+        return Err(err("this game was cancelled"));
+    }
+
+    let link = create_link(me, invite_hash, LinkTypes::AgentToGame, ())?;
+    withdraw_ready()?;
+    Ok(link)
 }
 
 /// Seal your board: publish `SHA-256(canonical fleet encoding || salt)`.
@@ -226,8 +351,13 @@ pub fn commit_board(input: CommitBoardInput) -> ExternResult<ActionHash> {
         )));
     }
 
-    if find_commitment(&input.game_hash, &me)?.is_some() {
+    let replay = replay(&load_facts(&input.game_hash, &players)?);
+    let mine = if me == players.host { &replay.host } else { &replay.guest };
+    if mine.commitment.is_some() {
         return Err(err("you have already committed a board for this game"));
+    }
+    if replay.ending.is_some() {
+        return Err(err("this game is already over"));
     }
 
     let hash = create_entry(EntryTypes::BoardCommitment(BoardCommitment {
@@ -235,12 +365,7 @@ pub fn commit_board(input: CommitBoardInput) -> ExternResult<ActionHash> {
         board_hash: input.board_hash,
     }))?;
 
-    create_link(
-        input.game_hash,
-        hash.clone(),
-        LinkTypes::GameToCommitment,
-        (),
-    )?;
+    link_to_game(&input.game_hash, &hash)?;
 
     Ok(hash)
 }
@@ -257,179 +382,136 @@ pub fn get_my_games(_: ()) -> ExternResult<Vec<ActionHash>> {
     Ok(link_targets(links))
 }
 
-/// The board commitment published by `agent` for this game, if any.
-pub fn find_commitment(
-    game_hash: &ActionHash,
-    agent: &AgentPubKey,
-) -> ExternResult<Option<BoardCommitment>> {
-    for hash in link_targets(links_from(game_hash, LinkTypes::GameToCommitment)?) {
-        let record = must_get_record(&hash, "board commitment")?;
-        // Trust the action author, not the link author: anyone can create a
-        // link, but only the committing player can author their own entry.
-        if record.action().author() != agent {
-            continue;
-        }
-        let commitment: BoardCommitment = entry_from_record(&record, "BoardCommitment")?;
-        // A link can point anywhere. Integrity validation proves the entry
-        // names a real game its author plays in, but not *which* game's
-        // collection the link filed it under - so count it only if it names
-        // this one. `verify_game` reads through the same helper, so the audit
-        // applies the same filter.
-        if &commitment.game_hash == game_hash {
-            return Ok(Some(commitment));
-        }
-    }
-    Ok(None)
-}
-
-/// The board reveal published by `agent` for this game, if any.
-pub fn find_reveal(
-    game_hash: &ActionHash,
-    agent: &AgentPubKey,
-) -> ExternResult<Option<BoardReveal>> {
-    for hash in link_targets(links_from(game_hash, LinkTypes::GameToReveal)?) {
-        let record = must_get_record(&hash, "board reveal")?;
-        if record.action().author() != agent {
-            continue;
-        }
-        let reveal: BoardReveal = entry_from_record(&record, "BoardReveal")?;
-        // See `find_commitment`: ignore an entry linked in from another game.
-        if &reveal.game_hash == game_hash {
-            return Ok(Some(reveal));
-        }
-    }
-    Ok(None)
-}
-
-/// Every shot in a game, in turn order, each paired with its answer if one has
-/// been published.
-///
-/// This is the replay the whole game rests on: it is derived purely from
-/// signed entries on the DHT, so any peer computes the same sequence.
-pub fn load_shots(
-    game_hash: &ActionHash,
-    players: &Players,
-) -> ExternResult<Vec<(Shot, ShotRecord)>> {
-    let mut shots = Vec::new();
-
-    for shot_hash in link_targets(links_from(game_hash, LinkTypes::GameToShot)?) {
-        let record = must_get_record(&shot_hash, "shot")?;
-        let shot: Shot = entry_from_record(&record, "Shot")?;
-        // Ignore a shot linked in from another game (see `find_commitment`).
-        if &shot.game_hash != game_hash {
-            continue;
-        }
-
-        // A shot has at most one answer, from the player being shot at, and it
-        // must answer *this* shot rather than be a result entry linked over
-        // from elsewhere. Take the first that qualifies.
-        let defender = if shot.shooter == players.host {
-            &players.guest
-        } else {
-            &players.host
-        };
-        let mut hit = None;
-        for result_hash in link_targets(links_from(&shot_hash, LinkTypes::ShotToResult)?) {
-            let result_record = must_get_record(&result_hash, "shot result")?;
-            let result: ShotResult = entry_from_record(&result_record, "ShotResult")?;
-            if result_record.action().author() == defender && result.shot_hash == shot_hash {
-                hit = Some(result.hit);
-                break;
-            }
-        }
-
-        let record = ShotRecord {
-            turn: shot.turn,
-            coordinate: shot.coordinate.clone(),
-            hit,
-            shot_hash,
-        };
-        shots.push((shot, record));
-    }
-
-    // Link order is not guaranteed, and turn order is what makes the history
-    // meaningful, so sort explicitly.
-    shots.sort_by_key(|(shot, _)| shot.turn);
-    Ok(shots)
-}
-
-/// Which player fires on `turn`. Host takes the even turns starting at 0.
-pub fn shooter_for_turn(players: &Players, turn: u32) -> AgentPubKey {
-    if turn % 2 == 0 {
-        players.host.clone()
-    } else {
-        players.guest.clone()
-    }
-}
-
 /// Assemble everything known about a game from the DHT.
 #[hdk_extern]
 pub fn get_game_state(game_hash: ActionHash) -> ExternResult<GameState> {
     let players = load_players(&game_hash)?;
+    let facts = load_facts(&game_hash, &players)?;
+    let replay = replay(&facts);
 
-    let host_committed = find_commitment(&game_hash, &players.host)?.is_some();
-    let guest_committed = find_commitment(&game_hash, &players.guest)?.is_some();
-    let host_revealed = find_reveal(&game_hash, &players.host)?.is_some();
-    let guest_revealed = find_reveal(&game_hash, &players.guest)?.is_some();
-
-    let shots = load_shots(&game_hash, &players)?;
-
-    let mut host_shots = Vec::new();
-    let mut guest_shots = Vec::new();
-    for (shot, record) in &shots {
-        if shot.shooter == players.host {
-            host_shots.push(record.clone());
-        } else {
-            guest_shots.push(record.clone());
-        }
-    }
-
-    // A fleet is 17 cells; sinking all of them wins.
-    let hits_by = |records: &[ShotRecord]| -> u32 {
-        records.iter().filter(|r| r.hit == Some(true)).count() as u32
-    };
-    let winner = if hits_by(&host_shots) >= TOTAL_SHIP_CELLS {
-        Some(players.host.clone())
-    } else if hits_by(&guest_shots) >= TOTAL_SHIP_CELLS {
-        Some(players.guest.clone())
-    } else {
-        None
+    let records = |shooter: &AgentPubKey| -> Vec<ShotRecord> {
+        replay
+            .moves
+            .iter()
+            .filter(|m| &m.shot.author == shooter)
+            .map(|m| ShotRecord {
+                turn: m.shot.entry.turn,
+                coordinate: m.shot.entry.coordinate.clone(),
+                hit: m.answer.as_ref().map(|a| a.entry.hit),
+                ship: m.answer.as_ref().and_then(|a| a.entry.ship),
+                shot_hash: m.shot.hash.clone(),
+            })
+            .collect()
     };
 
-    let next_turn = shots.len() as u32;
-
-    let status = if winner.is_some() {
-        if host_revealed && guest_revealed {
-            GameStatus::Complete
-        } else {
-            GameStatus::Reveal
-        }
-    } else if host_committed && guest_committed {
-        GameStatus::InProgress
-    } else {
-        GameStatus::WaitingForBoards
+    let host_committed = replay.host.commitment.is_some();
+    let guest_committed = replay.guest.commitment.is_some();
+    let host_revealed = replay.host.reveal.is_some();
+    let guest_revealed = replay.guest.reveal.is_some();
+    let status = match &replay.ending {
+        Some(e) if e.reason == EndReason::Cancelled => GameStatus::Cancelled,
+        Some(_) if host_revealed && guest_revealed => GameStatus::Complete,
+        Some(_) => GameStatus::Reveal,
+        None if host_committed && guest_committed => GameStatus::InProgress,
+        None => GameStatus::WaitingForBoards,
     };
 
-    let current_turn = if status == GameStatus::InProgress {
-        Some(shooter_for_turn(&players, next_turn))
-    } else {
-        None
-    };
-
+    let next_turn = replay.moves.len() as u32;
     Ok(GameState {
+        host_shots: records(&players.host),
+        guest_shots: records(&players.guest),
+        current_turn: (status == GameStatus::InProgress)
+            .then(|| facts.shooter_for_turn(next_turn)),
+        turn_deadline: match (players.turn_limit_secs, &replay.clock) {
+            (Some(limit), Some((_, since))) => Some(after(*since, limit)),
+            _ => None,
+        },
+        reveal_deadline: replay
+            .reveal_clock
+            .as_ref()
+            .map(|(_, since)| after(*since, REVEAL_LIMIT_SECS)),
+        winner: replay.ending.as_ref().and_then(|e| e.winner.clone()),
+        ended_by: replay.ending.as_ref().map(|e| e.reason),
+        turn_limit_secs: players.turn_limit_secs,
         game_hash,
         host: players.host,
         guest: players.guest,
         status,
         host_committed,
         guest_committed,
-        host_shots,
-        guest_shots,
-        current_turn,
         next_turn,
-        winner,
         host_revealed,
         guest_revealed,
         created_at: players.created_at,
     })
+}
+
+fn after(since: Timestamp, secs: u32) -> Timestamp {
+    Timestamp::from_micros(since.as_micros().saturating_add(i64::from(secs) * 1_000_000))
+}
+
+// ---------------------------------------------------------------------------
+// Ending a game early
+// ---------------------------------------------------------------------------
+
+/// Extra time before a claim is made, so that a move played in the last moments
+/// can reach us. The replay would throw out a claim that missed one anyway.
+pub const CLAIM_GRACE_SECS: u32 = 5;
+
+/// Give up. Before both boards are sealed this cancels the game, with no
+/// winner; after that the opponent wins. A guest can use it to decline.
+#[hdk_extern]
+pub fn resign_game(game_hash: ActionHash) -> ExternResult<ActionHash> {
+    let me = my_pub_key()?;
+    let players = load_players(&game_hash)?;
+    let opponent = opponent_of(&players, &me)?;
+    if replay(&load_facts(&game_hash, &players)?).ending.is_some() {
+        return Err(err("this game is already over"));
+    }
+
+    let hash = create_entry(EntryTypes::Resignation(Resignation {
+        game_hash: game_hash.clone(),
+    }))?;
+    link_to_game(&game_hash, &hash)?;
+    notify(&opponent, BattleshipSignal::GameOver { game_hash });
+    Ok(hash)
+}
+
+/// Win a game whose opponent has run out of time, either to move or, having
+/// won, to reveal their board. Refused while they still have time.
+#[hdk_extern]
+pub fn claim_timeout(game_hash: ActionHash) -> ExternResult<ActionHash> {
+    let me = my_pub_key()?;
+    let players = load_players(&game_hash)?;
+    let opponent = opponent_of(&players, &me)?;
+    let facts = load_facts(&game_hash, &players)?;
+    let replay = replay(&facts);
+
+    let (since, deadline) = if let Some((last_hit, at)) = replay.reveal_clock {
+        if replay.ending.and_then(|e| e.winner).as_ref() == Some(&me) {
+            return Err(err("you won: reveal your board to confirm it"));
+        }
+        (last_hit, after(at, REVEAL_LIMIT_SECS))
+    } else if let Some((since, at)) = replay.clock {
+        let Some(limit) = players.turn_limit_secs else {
+            return Err(err("this game has no turn limit"));
+        };
+        if facts.shooter_for_turn(replay.moves.len() as u32) == me {
+            return Err(err("it is your own turn"));
+        }
+        (since, after(at, limit))
+    } else {
+        return Err(err("nobody is on the clock in this game"));
+    };
+    if sys_time()? < after(deadline, CLAIM_GRACE_SECS) {
+        return Err(err("your opponent still has time left"));
+    }
+
+    let hash = create_entry(EntryTypes::TimeoutClaim(TimeoutClaim {
+        game_hash: game_hash.clone(),
+        since,
+    }))?;
+    link_to_game(&game_hash, &hash)?;
+    notify(&opponent, BattleshipSignal::GameOver { game_hash });
+    Ok(hash)
 }

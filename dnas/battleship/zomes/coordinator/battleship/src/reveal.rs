@@ -13,6 +13,7 @@ use battleship_integrity::*;
 use hdk::prelude::*;
 
 use crate::game::*;
+use crate::replay::{replay, Conduct};
 use crate::signals::{notify, BattleshipSignal};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -38,6 +39,8 @@ pub struct PlayerVerification {
     pub answers_match_board: Option<bool>,
     /// Human-readable description of each discrepancy found.
     pub discrepancies: Vec<String>,
+    /// Whether this player's own signatures prove they cheated.
+    pub broke_rules: bool,
 }
 
 /// The result of replaying a whole game against both revealed boards.
@@ -48,7 +51,8 @@ pub struct GameVerification {
     pub host: PlayerVerification,
     pub guest: PlayerVerification,
     /// True only when both players revealed, both reveals match their
-    /// commitments, and every answer matches the revealed boards.
+    /// commitments, every answer matches the revealed boards, and nobody fired
+    /// twice at a cell or contradicted themselves.
     pub verified: bool,
 }
 
@@ -66,7 +70,9 @@ pub fn reveal_board(input: RevealBoardInput) -> ExternResult<ActionHash> {
     let players = load_players(&input.game_hash)?;
     let opponent = opponent_of(&players, &me)?;
 
-    if find_reveal(&input.game_hash, &me)?.is_some() {
+    let replayed = replay(&load_facts(&input.game_hash, &players)?);
+    let mine = if me == players.host { replayed.host } else { replayed.guest };
+    if mine.reveal.is_some() {
         return Err(err("you have already revealed your board for this game"));
     }
 
@@ -76,12 +82,7 @@ pub fn reveal_board(input: RevealBoardInput) -> ExternResult<ActionHash> {
         salt: input.salt,
     }))?;
 
-    create_link(
-        input.game_hash.clone(),
-        hash.clone(),
-        LinkTypes::GameToReveal,
-        (),
-    )?;
+    link_to_game(&input.game_hash, &hash)?;
 
     notify(
         &opponent,
@@ -94,77 +95,25 @@ pub fn reveal_board(input: RevealBoardInput) -> ExternResult<ActionHash> {
     Ok(hash)
 }
 
-/// Audit one player: does their reveal open their commitment, and did every
-/// answer they gave match the board they revealed?
-fn verify_player(
-    game_hash: &ActionHash,
-    agent: &AgentPubKey,
-    shots: &[(Shot, ShotRecord)],
-) -> ExternResult<PlayerVerification> {
-    let commitment = find_commitment(game_hash, agent)?;
-    let reveal = find_reveal(game_hash, agent)?;
-    let mut discrepancies = Vec::new();
-
-    let (commitment_matches, answers_match_board) = match (&commitment, &reveal) {
-        (Some(commitment), Some(reveal)) => {
-            // 1. The reveal must open the commitment.
-            let recomputed = compute_board_hash(&reveal.ships, &reveal.salt);
-            let matches = recomputed == commitment.board_hash;
-            if !matches {
-                discrepancies.push(
-                    "revealed board does not hash to the published commitment: this player \
-                     changed their fleet after committing"
-                        .to_string(),
-                );
-            }
-
-            // 2. Every answer this player gave must match the revealed board.
-            //    They answered the shots fired *at* them, i.e. every shot the
-            //    opponent took.
-            let mut answers_ok = true;
-            for (shot, record) in shots {
-                if &shot.shooter == agent {
-                    continue; // their own shots; the opponent answered these
-                }
-                let Some(claimed) = record.hit else {
-                    continue; // never answered
-                };
-                let Some((row, col)) = parse_coordinate(&shot.coordinate) else {
-                    continue; // validation rejects these; nothing to replay
-                };
-                let truth = is_hit(&reveal.ships, row, col);
-                if truth != claimed {
-                    answers_ok = false;
-                    discrepancies.push(format!(
-                        "turn {}: answered {} for {}, but the revealed board says {}",
-                        shot.turn,
-                        if claimed { "hit" } else { "miss" },
-                        shot.coordinate,
-                        if truth { "hit" } else { "miss" },
-                    ));
-                }
-            }
-
-            (Some(matches), Some(answers_ok))
-        }
-        (Some(_), None) => {
-            discrepancies.push("player has not revealed their board".to_string());
-            (None, None)
-        }
-        (None, _) => {
-            discrepancies.push("player never committed a board".to_string());
-            (None, None)
-        }
-    };
-
-    Ok(PlayerVerification {
-        agent: agent.clone(),
-        committed: commitment.is_some(),
-        revealed: reveal.is_some(),
-        commitment_matches,
-        answers_match_board,
+/// The audit's findings on one player. The judging is done by the replay; this
+/// only adds what is still outstanding.
+fn verification(agent: AgentPubKey, conduct: Conduct) -> PlayerVerification {
+    let broke_rules = !conduct.violations.is_empty();
+    let mut discrepancies = conduct.violations;
+    if conduct.commitment.is_none() {
+        discrepancies.push("player never committed a board".to_string());
+    } else if conduct.reveal.is_none() {
+        discrepancies.push("player has not revealed their board".to_string());
+    }
+    PlayerVerification {
+        agent,
+        committed: conduct.commitment.is_some(),
+        revealed: conduct.reveal.is_some(),
+        commitment_matches: conduct.commitment_matches,
+        answers_match_board: conduct.answers_match_board,
         discrepancies,
-    })
+        broke_rules,
+    }
 }
 
 /// Replay a whole game from the DHT and report whether it was played fairly.
@@ -174,15 +123,12 @@ fn verify_player(
 #[hdk_extern]
 pub fn verify_game(game_hash: ActionHash) -> ExternResult<GameVerification> {
     let players = load_players(&game_hash)?;
-    let shots = load_shots(&game_hash, &players)?;
+    let replayed = replay(&load_facts(&game_hash, &players)?);
+    let host = verification(players.host, replayed.host);
+    let guest = verification(players.guest, replayed.guest);
 
-    let host = verify_player(&game_hash, &players.host, &shots)?;
-    let guest = verify_player(&game_hash, &players.guest, &shots)?;
-
-    let ok = |p: &PlayerVerification| {
-        p.commitment_matches == Some(true) && p.answers_match_board == Some(true)
-    };
-    let verified = ok(&host) && ok(&guest);
+    // Clean means nothing wrong and nothing outstanding, for both players.
+    let verified = host.discrepancies.is_empty() && guest.discrepancies.is_empty();
 
     Ok(GameVerification {
         game_hash,
@@ -230,24 +176,20 @@ pub struct RevealedBoard {
 #[hdk_extern]
 pub fn get_reveals(game_hash: ActionHash) -> ExternResult<Vec<RevealedBoard>> {
     let players = load_players(&game_hash)?;
+    let replayed = replay(&load_facts(&game_hash, &players)?);
     let mut boards = Vec::new();
-
-    for agent in [players.host, players.guest] {
-        let Some(reveal) = find_reveal(&game_hash, &agent)? else {
-            continue;
-        };
-        let commitment_matches = match find_commitment(&game_hash, &agent)? {
-            Some(commitment) => {
-                compute_board_hash(&reveal.ships, &reveal.salt) == commitment.board_hash
-            }
-            None => false,
-        };
-        boards.push(RevealedBoard {
-            agent,
-            ships: reveal.ships,
-            salt: reveal.salt,
-            commitment_matches,
-        });
+    for (agent, conduct) in [
+        (players.host, replayed.host),
+        (players.guest, replayed.guest),
+    ] {
+        if let Some(reveal) = conduct.reveal {
+            boards.push(RevealedBoard {
+                agent,
+                ships: reveal.entry.ships,
+                salt: reveal.entry.salt,
+                commitment_matches: conduct.commitment_matches == Some(true),
+            });
+        }
     }
 
     Ok(boards)

@@ -11,18 +11,19 @@
 //! Cross-agent reads only work once both conductors have integrated each
 //! other's ops, so every write is followed by `await_consistency` before the
 //! other agent reads it. `await_consistency` is the 60-second variant in
-//! holochain 0.6; use `await_consistency_s` if a case needs longer.
+//! holochain 0.7; use `await_consistency_s` if a case needs longer.
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use battleship::{
-        AnswerShotInput, CommitBoardInput, FireShotInput, GameState, GameStatus, GameVerification,
-        RevealBoardInput,
+        AnswerShotInput, CommitBoardInput, CreateGameInviteInput, EndReason, FireShotInput, GameState, GameStatus, GameVerification,
+        PendingInvite, ReadyPlayer, RespondToShotInput, RevealBoardInput,
     };
     use battleship_integrity::{
-        compute_board_hash, format_coordinate, ShipPlacement, ShipType, SALT_LEN,
+        compute_board_hash, format_coordinate, BoardCommitment, ShipPlacement, ShipType, Shot,
+        TimeoutClaim, MIN_TURN_LIMIT_SECS, SALT_LEN,
     };
     use holo_hash::{ActionHash, AgentPubKey};
     use holochain::sweettest::{
@@ -89,8 +90,12 @@ mod tests {
             .join("../dnas/battleship/workdir/battleship.dna")
     }
 
-    async fn load_dna() -> DnaFile {
-        let path = dna_path();
+    /// The same DNA with a cheating client's zome added.
+    fn raw_dna_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("raw_dna/raw.dna")
+    }
+
+    async fn load_dna(path: PathBuf) -> DnaFile {
         assert!(
             path.exists(),
             "{} not found - run `nix develop -c ./build-happ.sh` first",
@@ -111,8 +116,12 @@ mod tests {
 
     impl Game {
         async fn setup() -> Self {
-            let dna = load_dna().await;
-            let mut conductors = SweetConductorBatch::from_standard_config_rendezvous(2).await;
+            Self::setup_with(dna_path()).await
+        }
+
+        async fn setup_with(path: PathBuf) -> Self {
+            let dna = load_dna(path).await;
+            let mut conductors = SweetConductorBatch::standard(2).await;
 
             let cells = conductors
                 .setup_app("battleship", [&dna])
@@ -178,8 +187,40 @@ mod tests {
 
         /// Alice invites Bob, Bob accepts, both seal the given boards.
         async fn start(&self, alice_fleet: &[ShipPlacement], bob_fleet: &[ShipPlacement]) -> ActionHash {
-            let game_hash: ActionHash =
-                self.call(0, "create_game_invite", self.bob_key()).await;
+            self.start_timed(alice_fleet, bob_fleet, None).await
+        }
+
+        async fn invite(&self, turn_limit_secs: Option<u32>) -> ActionHash {
+            let input = CreateGameInviteInput {
+                guest: self.bob_key(),
+                turn_limit_secs,
+            };
+            self.call(0, "create_game_invite", input).await
+        }
+
+        async fn state(&self, who: usize, game_hash: &ActionHash) -> GameState {
+            self.call(who, "get_game_state", game_hash.clone()).await
+        }
+
+        /// Publish with the cheating client's zome.
+        async fn raw<I>(&self, who: usize, f: &str, payload: I) -> Result<ActionHash, String>
+        where
+            I: serde::Serialize + std::fmt::Debug,
+        {
+            let cell = if who == 0 { &self.alice } else { &self.bob };
+            self.conductors[who]
+                .call_fallible(&cell.zome("raw"), f, payload)
+                .await
+                .map_err(|e| format!("{e:?}"))
+        }
+
+        async fn start_timed(
+            &self,
+            alice_fleet: &[ShipPlacement],
+            bob_fleet: &[ShipPlacement],
+            turn_limit_secs: Option<u32>,
+        ) -> ActionHash {
+            let game_hash = self.invite(turn_limit_secs).await;
             self.sync().await;
 
             let _: ActionHash = self.call(1, "accept_invite", game_hash.clone()).await;
@@ -501,6 +542,11 @@ mod tests {
             v.host.discrepancies
         );
 
+        assert!(v.host.broke_rules && !v.guest.broke_rules);
+        let state = game.state(1, &game_hash).await;
+        assert_eq!(state.winner, Some(game.bob_key()));
+        assert_eq!(state.ended_by, Some(EndReason::RuleBroken));
+
         // Bob, who played straight, comes out clean.
         assert_eq!(v.guest.commitment_matches, Some(true));
         assert_eq!(v.guest.answers_match_board, Some(true));
@@ -587,5 +633,326 @@ mod tests {
                 },
             )
             .await;
+    }
+    // -----------------------------------------------------------------------
+    // 6. Naming the ship that was hit
+    // -----------------------------------------------------------------------
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hit_ship_is_named_and_audited() {
+        let game = Game::setup().await;
+        let bob_fleet = left_fleet();
+        let game_hash = game.start(&right_fleet(), &bob_fleet).await;
+
+        // An honest answer names the ship, and the shooter can see it.
+        game.play_turn(0, &game_hash, "A0", &bob_fleet).await;
+        let state: GameState = game.call(0, "get_game_state", game_hash.clone()).await;
+        assert_eq!(state.host_shots[0].ship, Some(ShipType::Carrier));
+
+        // A miss names none.
+        game.play_turn(1, &game_hash, "B0", &right_fleet()).await;
+        let state: GameState = game.call(1, "get_game_state", game_hash.clone()).await;
+        assert_eq!(state.guest_shots[0].hit, Some(false));
+        assert_eq!(state.guest_shots[0].ship, None);
+
+        // C0 is Bob's battleship.
+        let shot_hash: ActionHash = game
+            .call(
+                0,
+                "fire_shot",
+                FireShotInput {
+                    game_hash: game_hash.clone(),
+                    coordinate: "C0".to_string(),
+                },
+            )
+            .await;
+        game.sync().await;
+
+        // He may not report a hit without saying what was hit.
+        let result: Result<ActionHash, String> = game
+            .try_call(
+                1,
+                "respond_to_shot",
+                RespondToShotInput { shot_hash: shot_hash.clone(), hit: true, ship: None },
+            )
+            .await;
+        assert!(result.is_err(), "a hit must name a ship, got {result:?}");
+
+        // He can lie about which, but the audit catches it.
+        let _: ActionHash = game
+            .call(
+                1,
+                "respond_to_shot",
+                RespondToShotInput { shot_hash, hit: true, ship: Some(ShipType::Destroyer) },
+            )
+            .await;
+        let _: ActionHash = game
+            .call(
+                1,
+                "reveal_board",
+                RevealBoardInput {
+                    game_hash: game_hash.clone(),
+                    ships: bob_fleet,
+                    salt: salt(2),
+                },
+            )
+            .await;
+        game.sync().await;
+
+        let v: GameVerification = game.call(0, "verify_game", game_hash).await;
+        assert_eq!(v.guest.commitment_matches, Some(true));
+        assert_eq!(v.guest.answers_match_board, Some(false));
+        assert_eq!(v.guest.discrepancies.len(), 1, "{:?}", v.guest.discrepancies);
+        assert!(v.guest.discrepancies[0].contains("C0"));
+    }
+
+    // -----------------------------------------------------------------------
+    // 7. Lobby listings and pending invites
+    // -----------------------------------------------------------------------
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lobby_listing_and_pending_invite() {
+        let game = Game::setup().await;
+
+        // Bob advertises; Alice sees him. Repeating it does not list him twice.
+        let _: () = game.call(1, "set_ready", true).await;
+        let _: () = game.call(1, "set_ready", true).await;
+        game.sync().await;
+        let ready: Vec<ReadyPlayer> = game.call(0, "get_ready_players", ()).await;
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].agent, game.bob_key());
+
+        // He can withdraw, and list himself again.
+        let _: () = game.call(1, "set_ready", false).await;
+        game.sync().await;
+        let ready: Vec<ReadyPlayer> = game.call(0, "get_ready_players", ()).await;
+        assert!(ready.is_empty(), "withdrawn listing still shown: {ready:?}");
+        let _: () = game.call(1, "set_ready", true).await;
+        game.sync().await;
+
+        // Alice's invite is waiting for Bob on the DHT, with no signal involved.
+        let game_hash = game.invite(Some(300)).await;
+        game.sync().await;
+        let pending: Vec<PendingInvite> = game.call(1, "get_pending_invites", ()).await;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].game_hash, game_hash);
+        assert_eq!(pending[0].host, game.alice_key());
+        assert_eq!(pending[0].turn_limit_secs, Some(300));
+        let hers: Vec<PendingInvite> = game.call(0, "get_pending_invites", ()).await;
+        assert!(hers.is_empty(), "the host has nothing to accept: {hers:?}");
+
+        // Accepting clears both the invite and his listing.
+        let _: ActionHash = game.call(1, "accept_invite", game_hash).await;
+        game.sync().await;
+        let pending: Vec<PendingInvite> = game.call(1, "get_pending_invites", ()).await;
+        assert!(pending.is_empty());
+        let ready: Vec<ReadyPlayer> = game.call(0, "get_ready_players", ()).await;
+        assert!(ready.is_empty(), "a player in a game is still listed: {ready:?}");
+    }
+
+    // -----------------------------------------------------------------------
+    // 8. Running out of time
+    // -----------------------------------------------------------------------
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn slow_player_can_be_timed_out() {
+        let game = Game::setup().await;
+        let limit = MIN_TURN_LIMIT_SECS;
+
+        for bad in [0, limit - 1, u32::MAX] {
+            let input = CreateGameInviteInput {
+                guest: game.bob_key(),
+                turn_limit_secs: Some(bad),
+            };
+            let result: Result<ActionHash, String> =
+                game.try_call(0, "create_game_invite", input).await;
+            assert!(result.is_err(), "a limit of {bad}s should be refused");
+        }
+
+        let game_hash = game
+            .start_timed(&right_fleet(), &left_fleet(), Some(limit))
+            .await;
+        let state = game.state(0, &game_hash).await;
+        assert!(state.turn_deadline.is_some(), "the host's clock is running");
+
+        game.play_turn(0, &game_hash, "A0", &left_fleet()).await;
+        let fired_at = std::time::Instant::now();
+
+        // It is Bob's move, and he has only just been given it.
+        for who in 0..2 {
+            let early: Result<ActionHash, String> =
+                game.try_call(who, "claim_timeout", game_hash.clone()).await;
+            assert!(early.is_err(), "claimed too early by {who}: {early:?}");
+        }
+
+        let wait = std::time::Duration::from_secs(u64::from(limit) + 6);
+        tokio::time::sleep(wait.saturating_sub(fired_at.elapsed())).await;
+
+        // Bob cannot claim his own delay. Alice can.
+        let own: Result<ActionHash, String> =
+            game.try_call(1, "claim_timeout", game_hash.clone()).await;
+        assert!(own.is_err());
+        let _: ActionHash = game.call(0, "claim_timeout", game_hash.clone()).await;
+        game.sync().await;
+
+        for who in 0..2 {
+            let state = game.state(who, &game_hash).await;
+            assert_eq!(state.winner, Some(game.alice_key()));
+            assert_eq!(state.ended_by, Some(EndReason::TurnTimeout));
+            assert_eq!(state.status, GameStatus::Reveal);
+        }
+        let late: Result<ActionHash, String> = game
+            .try_call(
+                1,
+                "fire_shot",
+                FireShotInput {
+                    game_hash,
+                    coordinate: "B0".into(),
+                },
+            )
+            .await;
+        assert!(late.is_err(), "the game is over");
+    }
+
+    // -----------------------------------------------------------------------
+    // 9. Resigning, cancelling and declining
+    // -----------------------------------------------------------------------
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resigning_and_cancelling() {
+        let game = Game::setup().await;
+
+        // The host calls off an invite; the guest no longer sees it.
+        let cancelled = game.invite(None).await;
+        let _: ActionHash = game.call(0, "resign_game", cancelled.clone()).await;
+        game.sync().await;
+        let pending: Vec<PendingInvite> = game.call(1, "get_pending_invites", ()).await;
+        assert!(pending.is_empty(), "cancelled invite still pending: {pending:?}");
+        let state = game.state(1, &cancelled).await;
+        assert_eq!(state.status, GameStatus::Cancelled);
+        assert_eq!(state.winner, None);
+        let result: Result<ActionHash, String> =
+            game.try_call(1, "accept_invite", cancelled).await;
+        assert!(result.is_err());
+
+        // Once both boards are sealed, resigning is losing.
+        let game_hash = game.start(&right_fleet(), &left_fleet()).await;
+        let no_limit: Result<ActionHash, String> =
+            game.try_call(1, "claim_timeout", game_hash.clone()).await;
+        assert!(no_limit.is_err(), "there is no limit to run out of");
+        let _: ActionHash = game.call(1, "resign_game", game_hash.clone()).await;
+        game.sync().await;
+        let state = game.state(0, &game_hash).await;
+        assert_eq!(state.winner, Some(game.alice_key()));
+        assert_eq!(state.ended_by, Some(EndReason::Resigned));
+        let again: Result<ActionHash, String> =
+            game.try_call(0, "resign_game", game_hash).await;
+        assert!(again.is_err(), "it is already over");
+    }
+
+    // -----------------------------------------------------------------------
+    // 10. A modified client
+    // -----------------------------------------------------------------------
+
+    /// Everything here goes around the coordinator's own checks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn modified_client_cannot_cheat() {
+        let game = Game::setup_with(raw_dna_path()).await;
+        let limit = 60;
+        let game_hash = game
+            .start_timed(&right_fleet(), &left_fleet(), Some(limit))
+            .await;
+
+        let shot = |who: usize, turn: u32, coordinate: &str, previous: &ActionHash| Shot {
+            game_hash: game_hash.clone(),
+            turn,
+            coordinate: coordinate.into(),
+            shooter: if who == 0 { game.alice_key() } else { game.bob_key() },
+            previous: previous.clone(),
+        };
+        let assert_invalid = |what: &str, why: &str, result: Result<ActionHash, String>| {
+            let e = result.expect_err(what);
+            assert!(e.contains(why), "{what}: refused for the wrong reason: {e}");
+        };
+
+        // The opening shot has to follow the guest's board.
+        let r = game.raw(0, "raw_shot", shot(0, 0, "A0", &game_hash)).await;
+        assert_invalid("unanchored first shot", "must follow the guest", r);
+
+        // Turn 0, played properly.
+        let first: ActionHash = game
+            .call(
+                0,
+                "fire_shot",
+                FireShotInput {
+                    game_hash: game_hash.clone(),
+                    coordinate: "A0".into(),
+                },
+            )
+            .await;
+        game.sync().await;
+        let _: ActionHash = game
+            .call(
+                1,
+                "answer_shot_with_board",
+                AnswerShotInput {
+                    shot_hash: first.clone(),
+                    ships: left_fleet(),
+                },
+            )
+            .await;
+        game.sync().await;
+
+        // Alice may not take Bob's turn, or skip over it.
+        let r = game.raw(0, "raw_shot", shot(0, 1, "A1", &first)).await;
+        assert_invalid("taking the other player's turn", "belongs to the other player", r);
+        let r = game.raw(0, "raw_shot", shot(0, 2, "A1", &first)).await;
+        assert_invalid("skipping a turn", "must follow the answer", r);
+
+        // Nor claim on time before it is up.
+        let r = game
+            .raw(
+                0,
+                "raw_claim",
+                TimeoutClaim {
+                    game_hash: game_hash.clone(),
+                    since: first.clone(),
+                },
+            )
+            .await;
+        assert_invalid("early claim", "has not run out", r);
+
+        // Bob plays on. The app refuses a repeat shot...
+        game.play_turn(1, &game_hash, "B0", &right_fleet()).await;
+        let repeat: Result<ActionHash, String> = game
+            .try_call(
+                0,
+                "fire_shot",
+                FireShotInput {
+                    game_hash: game_hash.clone(),
+                    coordinate: "A0".into(),
+                },
+            )
+            .await;
+        assert_invalid("repeat shot", "already fired", repeat);
+
+        // ...and a second board contradicts the first, which loses the game.
+        assert_eq!(game.state(0, &game_hash).await.ended_by, None);
+        game.raw(
+            0,
+            "raw_commitment",
+            BoardCommitment {
+                game_hash: game_hash.clone(),
+                board_hash: compute_board_hash(&left_fleet(), &salt(9)),
+            },
+        )
+        .await
+        .expect("no single record is wrong, so validation accepts it");
+        game.sync().await;
+        let state = game.state(1, &game_hash).await;
+        assert_eq!(state.winner, Some(game.bob_key()));
+        assert_eq!(state.ended_by, Some(EndReason::RuleBroken));
+        let v: GameVerification = game.call(1, "verify_game", game_hash.clone()).await;
+        assert!(v.host.broke_rules && !v.guest.broke_rules && !v.verified);
     }
 }

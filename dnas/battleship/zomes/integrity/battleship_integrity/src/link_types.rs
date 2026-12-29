@@ -12,14 +12,14 @@ pub enum LinkTypes {
     /// guest (on accepting) create one, which is what makes a game show up in
     /// `get_my_games` for each side.
     AgentToGame,
-    /// Game -> `BoardCommitment`. Needed to tell whether both players have
-    /// sealed a board yet, and to check reveals against.
-    GameToCommitment,
-    /// Game -> `Shot`, tagged with the turn number as 4 big-endian bytes so
-    /// the coordinator can order shots without fetching each one first.
-    GameToShot,
-    /// `Shot` -> `ShotResult`, so a shot can be paired with its answer.
-    ShotToResult,
-    /// Game -> `BoardReveal`.
-    GameToReveal,
+    /// Game -> every record made in it: commitments, shots, results, reveals,
+    /// resignations and timeout claims. One collection, so a whole game can be
+    /// read with a single link query.
+    GameToRecord,
+    /// Invited agent's key -> game, authored by the host. This is how an
+    /// invite reaches a guest who was offline when the signal was sent.
+    InviteToAgent,
+    /// Shared lobby anchor -> agent key: "I am ready for a game". The only
+    /// link type that may be deleted, and only by its author.
+    LobbyReady,
 }

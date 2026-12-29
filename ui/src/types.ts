@@ -57,13 +57,26 @@ export type GameStatus =
   | 'waitingForBoards'
   | 'inProgress'
   | 'reveal'
-  | 'complete';
+  | 'complete'
+  | 'cancelled';
+
+/** Why a game is over. See `EndReason` in the coordinator's replay.rs. */
+export type EndReason =
+  | 'fleetSunk'
+  | 'resigned'
+  | 'turnTimeout'
+  | 'revealTimeout'
+  | 'ruleBroken'
+  | 'bothBrokeRules'
+  | 'cancelled';
 
 export interface ShotRecord {
   turn: number;
   coordinate: string;
   /** null until the defender has answered. */
   hit: boolean | null;
+  /** Which ship the defender says was hit; null for a miss or no answer. */
+  ship: ShipType | null;
   shotHash: ActionHash;
 }
 
@@ -78,7 +91,16 @@ export interface GameState {
   guestShots: ShotRecord[];
   currentTurn: AgentPubKey | null;
   nextTurn: number;
+  /** null while the game is on, and also when it ended with no winner. */
   winner: AgentPubKey | null;
+  /** null while the game is on. */
+  endedBy: EndReason | null;
+  /** Seconds per move; null for no limit. */
+  turnLimitSecs: number | null;
+  /** When `currentTurn` runs out of time, in microseconds since the epoch. */
+  turnDeadline: number | null;
+  /** When the winner forfeits unless they have revealed. Microseconds. */
+  revealDeadline: number | null;
   hostRevealed: boolean;
   guestRevealed: boolean;
   /** Microseconds since the epoch — when the GameInvite was authored. */
@@ -92,6 +114,8 @@ export interface PlayerVerification {
   commitmentMatches: boolean | null;
   answersMatchBoard: boolean | null;
   discrepancies: string[];
+  /** This player's own signatures prove they cheated. */
+  brokeRules: boolean;
 }
 
 export interface RevealedBoard {
@@ -109,8 +133,29 @@ export interface GameVerification {
   verified: boolean;
 }
 
+/** An invite addressed to this agent that they have not accepted. */
+export interface PendingInvite {
+  gameHash: ActionHash;
+  host: AgentPubKey;
+  /** Microseconds since the epoch. */
+  createdAt: number;
+  turnLimitSecs: number | null;
+}
+
+/** Someone advertising in the lobby that they want a game. */
+export interface ReadyPlayer {
+  agent: AgentPubKey;
+  /** Microseconds since the epoch. */
+  since: number;
+}
+
 export type BattleshipSignal =
-  | { type: 'invited'; gameHash: ActionHash; host: AgentPubKey }
+  | {
+      type: 'invited';
+      gameHash: ActionHash;
+      host: AgentPubKey;
+      turnLimitSecs: number | null;
+    }
   | {
       type: 'shotFired';
       gameHash: ActionHash;
@@ -122,8 +167,9 @@ export type BattleshipSignal =
       gameHash: ActionHash;
       shotHash: ActionHash;
       hit: boolean;
+      ship: ShipType | null;
     }
-  | { type: 'gameOver'; gameHash: ActionHash; winner: AgentPubKey }
+  | { type: 'gameOver'; gameHash: ActionHash }
   | { type: 'boardRevealed'; gameHash: ActionHash; revealer: AgentPubKey };
 
 // ---------------------------------------------------------------------------

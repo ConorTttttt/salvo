@@ -97,7 +97,84 @@ export function relativeTime(from: number, now = Date.now()): string {
 
 
 /**
- * A ★ toggle that saves/removes an agent as a local friend. Prompts for a
+ * Ask for one line of text. Resolves to null if cancelled.
+ *
+ * Stands in for `window.prompt`, which Electron (hc-spin, Kangaroo) does not
+ * implement.
+ */
+export function askText(
+  title: string,
+  opts: { initial?: string; placeholder?: string; submit?: string } = {},
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'ask-dialog';
+    const form = document.createElement('form');
+    form.method = 'dialog';
+    const label = document.createElement('label');
+    label.textContent = title;
+    const input = document.createElement('input');
+    input.value = opts.initial ?? '';
+    input.placeholder = opts.placeholder ?? '';
+    input.maxLength = 40;
+    label.appendChild(input);
+    const row = document.createElement('div');
+    row.className = 'ask-actions';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'ghost';
+    cancel.textContent = 'Cancel';
+    cancel.addEventListener('click', () => dialog.close('cancel'));
+    const ok = document.createElement('button');
+    ok.type = 'submit';
+    ok.className = 'primary';
+    ok.value = 'ok';
+    ok.textContent = opts.submit ?? 'Save';
+    row.append(cancel, ok);
+    form.append(label, row);
+    dialog.appendChild(form);
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'ok' ? input.value : null);
+    });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    input.select();
+  });
+}
+
+/** Ask a yes/no question. Resolves to false if dismissed. */
+export function askConfirm(question: string, confirm: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'ask-dialog';
+    const text = document.createElement('p');
+    text.textContent = question;
+    const row = document.createElement('div');
+    row.className = 'ask-actions';
+    const no = document.createElement('button');
+    no.type = 'button';
+    no.className = 'ghost';
+    no.textContent = 'Keep playing';
+    no.addEventListener('click', () => dialog.close());
+    const yes = document.createElement('button');
+    yes.type = 'button';
+    yes.className = 'primary';
+    yes.textContent = confirm;
+    yes.addEventListener('click', () => dialog.close('ok'));
+    row.append(no, yes);
+    dialog.append(text, row);
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'ok');
+    });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  });
+}
+
+/**
+ * A ★ toggle that saves/removes an agent as a local friend. Asks for a
  * nickname on add. Calls `onChange` after either so the caller can re-render.
  */
 export function friendStar(
@@ -116,16 +193,22 @@ export function friendStar(
   const paint = () => {
     const on = deps.isFriend(key);
     btn.textContent = on ? '★' : '☆';
+    btn.setAttribute('aria-label', on ? 'Remove friend' : 'Save as friend');
     btn.title = on ? `Saved as "${deps.friendName(key)}" — click to remove` : 'Save as friend';
     btn.classList.toggle('on', on);
   };
-  btn.addEventListener('click', () => {
+  btn.addEventListener('click', async () => {
     if (deps.isFriend(key)) {
       deps.removeFriend(key);
+      toast('Friend removed', 'info');
     } else {
-      const name = prompt('Name this friend:', deps.friendName(key) ?? '');
+      const name = await askText('Name this friend', {
+        placeholder: shortHash(key, 6),
+        submit: 'Save friend',
+      });
       if (name === null) return;
-      deps.setFriend(key, name);
+      deps.setFriend(key, name.trim() || shortHash(key, 6));
+      toast('Friend saved', 'success');
     }
     paint();
     onChange();

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build everything and produce workdir/battleship.webhapp — the bundle a
+# Build everything and produce workdir/salvo.webhapp — the bundle a
 # Holochain runtime (Kangaroo, the Launcher, hc-spin) installs: the .happ plus
 # a zip of the built UI.
 #
@@ -14,6 +14,6 @@ echo "› build + zip the UI"
 ( cd ui && npm install --silent && npm run package )
 
 echo "› pack web-happ"
-hc web-app pack workdir --output workdir/battleship.webhapp
+hc web-app pack workdir --output workdir/salvo.webhapp
 
-echo "✓ $(pwd)/workdir/battleship.webhapp"
+echo "✓ $(pwd)/workdir/salvo.webhapp"

@@ -7,6 +7,7 @@ cd "$(dirname "$0")"
 cargo build --workspace --release --target wasm32-unknown-unknown
 
 hc dna pack dnas/battleship --output dnas/battleship/workdir/battleship.dna
-hc app pack workdir --output workdir/battleship.happ
+hc dna pack tests/raw_dna --output tests/raw_dna/raw.dna # tests only
+hc app pack workdir --output workdir/salvo.happ
 
-echo "built workdir/battleship.happ"
+echo "built workdir/salvo.happ"

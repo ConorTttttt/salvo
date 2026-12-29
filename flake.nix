@@ -1,8 +1,8 @@
 {
-  description = "Battleship hApp — peer-to-peer Battleship on Holochain with commit-reveal fairness proofs";
+  description = "Salvo — a peer-to-peer naval battle game on Holochain with commit-reveal fairness proofs";
 
   inputs = {
-    holonix.url = "github:holochain/holonix?ref=main-0.6";
+    holonix.url = "github:holochain/holonix?ref=main-0.7";
 
     nixpkgs.follows = "holonix/nixpkgs";
     flake-parts.follows = "holonix/flake-parts";

@@ -1,9 +1,18 @@
-# Battleship hApp
+# Salvo
 
-Two-player Battleship on Holochain. No server: the two players' conductors talk
+> **Alpha.** Expect bugs. Alpha builds find peers through Holochain's public test
+> servers, which may be unavailable at times, and games will not carry over to 1.0.
+
+A two-player naval battle game on Holochain. No server: the two players' conductors talk
 to each other directly, and the complete signed history of the game lives on the
 DHT so either side — or any peer holding the game hash — can prove afterwards
 that it was played straight.
+
+![A game of Salvo in progress](docs/screenshot.png)
+
+To play, download an installer from
+[Releases](https://github.com/ConorTttttt/salvo/releases) and follow the
+[instructions](docs/release-notes.md).
 
 ## How fairness works
 
@@ -14,7 +23,10 @@ shooting starts. That comes from a commit-reveal scheme:
    random salt, and publishes only `SHA-256(canonical fleet encoding || salt)`
    as a `BoardCommitment`. The layout never leaves their machine.
 2. **Play.** Players alternate. A `Shot` names a coordinate; the defender
-   answers with a `ShotResult` saying hit or miss. Both are signed entries on
+   answers with a `ShotResult` saying hit or miss and, for a hit, which ship.
+   Each shot names the move it follows, so every peer rejects one fired out of
+   turn.
+   Both are signed entries on
    the author's source chain, so neither can be retracted or rewritten.
 3. **Reveal.** At the end both publish a `BoardReveal` with the fleet and salt.
 4. **Verify.** `verify_game` re-derives each commitment from each reveal and
@@ -27,6 +39,38 @@ deliberately does **not** refuse a fleet that fails to match your own
 commitment: refusing would only push a cheater toward a patched client while
 leaving the honest player with nothing to point at. Publishing it makes the
 cheat a permanent, signed admission.
+
+### Who wins
+
+One pure function, `replay` in the coordinator's `replay.rs`, turns a game's
+signed records into a result. `get_game_state` and `verify_game` both use it, so
+play and audit cannot disagree. A game ends when:
+
+* **a fleet is sunk** - 17 *different* cells hit;
+* **someone resigns** - or, before both boards are sealed, cancels, and nobody wins;
+* **someone runs out of time** - see below;
+* **the winner never reveals** - after 24 hours the loser may claim the game,
+  because an unopened board could be hiding a false "miss";
+* **the records prove a player cheated** - they fired at a cell twice, sealed two
+  boards, gave conflicting answers, or revealed a board that does not match
+  their commitment or their answers. That overrides the result.
+
+### Time limits
+
+The host sets a limit per move, or none, when inviting; the guest sees it before
+accepting. Your clock starts when the opponent's shot is fired, and covers both
+answering it and firing back. On turn 0 it starts when the second board is
+sealed.
+
+Running out of time does not end the game by itself: the opponent has to publish
+a `TimeoutClaim`, which their app does automatically 5 seconds after the
+deadline while that game is open. A move timestamped before the claim defeats
+it, even a late one.
+
+Deadlines use the timestamps the players sign, as there is no neutral clock. A
+modified client can misstate its own clock, limited by the rule that timestamps
+on a source chain never run backwards. Time limits are therefore less
+tamper-proof than the rest of the game.
 
 ### The commitment preimage
 
@@ -63,43 +107,51 @@ validators reading the DHT at different moments could reach different verdicts
 and the network would never converge. So:
 
 * **Integrity zome — shape.** Digest length is 32 bytes; a coordinate matches
-  `[A-J][0-9]`; a fleet is exactly the five standard ships, in bounds and
+  `[A-J][0-9]`; a shot follows the turn before it; a timeout claim is not early; a fleet is exactly the five standard ships, in bounds and
   non-overlapping, with a 32-byte salt; a shot is authored by its shooter; a
-  shot result is *not*; game records are append-only.
-* **Coordinator zome — history.** Whose turn it is, whether both boards are
-  sealed, whether a shot was already answered, whether a reveal opens its
-  commitment, whether the game is over.
+  shot result is *not*, and names a ship exactly when it is a hit; game records
+  are append-only. A lobby listing is the exception: its author may delete it.
+* **Coordinator zome — history.** Anything that needs several records at once:
+  contradictions, repeated shots, whether a reveal opens its commitment, and who
+  won. Every honest peer replays the same records, so a modified coordinator
+  only fools itself.
 
 ## Build and test
 
 Everything runs inside the holonix shell.
 
 ```sh
-nix develop -c ./build-happ.sh          # zome wasms -> battleship.dna -> battleship.happ
+nix develop -c ./build-happ.sh          # zome wasms -> battleship.dna -> salvo.happ
+nix develop -c cargo test -p battleship --lib     # the rules alone, in milliseconds
 nix develop -c cargo test -p battleship_tests -- --test-threads=1
 ```
 
 The tests load the packed `battleship.dna`, so build before testing. They run
-two real conductors; the full-game case plays all 33 turns and takes about 100
-seconds.
+two real conductors; the full-game case plays all 33 turns and takes two to four
+minutes.
 
 ```sh
-cd ui && npm install && npm run typecheck && npm start
+cd ui && npm install && npm run typecheck && npm test && npm run dev
 ```
 
 ## API
 
 | Function | Purpose |
 | --- | --- |
-| `create_game_invite(guest)` | Host proposes a game. Returns the game hash. |
+| `create_game_invite({guest, turnLimitSecs})` | Host proposes a game. Returns the game hash. |
 | `accept_invite(game_hash)` | Guest joins. |
 | `commit_board({gameHash, boardHash})` | Publish the sealed board. |
 | `fire_shot({gameHash, coordinate})` | Call a coordinate on your turn. |
-| `respond_to_shot({shotHash, hit})` | Answer a shot fired at you. |
+| `respond_to_shot({shotHash, hit, ship})` | Answer a shot fired at you, naming the ship if hit. |
 | `answer_shot_with_board({shotHash, ships})` | Answer honestly from a local fleet. |
+| `resign_game(game_hash)` | Give up, or cancel a game that has not started. |
+| `claim_timeout(game_hash)` | Win a game whose opponent ran out of time. |
 | `reveal_board({gameHash, ships, salt})` | Open your commitment. |
 | `get_game_state(game_hash)` | Full state, replayed from the DHT. |
 | `get_my_games()` | Games this agent is in. |
+| `get_pending_invites()` | Invites to you that you have not accepted. |
+| `set_ready(bool)` | List yourself in the lobby for 30 minutes, or withdraw. |
+| `get_ready_players()` | Who is currently listed. |
 | `get_reveals(game_hash)` | Boards opened so far. |
 | `verify_game(game_hash)` | Replay and audit the whole game. |
 | `compute_commitment({ships, salt})` | Digest a board without publishing. |
@@ -119,9 +171,8 @@ recording:
   Carrying the shooter in the entry makes the check deterministic; the
   coordinator separately verifies the claim against the real `Shot` author,
   where a read is allowed.
-* **Two extra link types.** `GameToCommitment` and `ShotToResult` are needed to
-  find commitments for a game and to pair a shot with its answer. Without them
-  `get_game_state` cannot be assembled.
+* **One link type per game, `GameToRecord`.** Every record of a game hangs off
+  its hash, so the whole game is read with a single link query.
 * **`ShotRecord.hit` is `Option<bool>`.** A shot that has been fired but not yet
   answered is a real state the UI has to draw, and collapsing it to `false`
   would silently report an unanswered shot as a miss.
@@ -133,26 +184,34 @@ recording:
 * **Turn order requires the previous shot to be answered.** Parity alone stops
   a player firing twice, but without this a player could run ahead and leave
   gaps in the history the replay depends on.
-* **SHA-256 is computed in wasm.** Holochain 0.6 exposes no SHA-256 host
+* **SHA-256 is computed in wasm.** Holochain 0.7 exposes no SHA-256 host
   function — `hdi::hash` offers only `hash_entry`/`hash_action`, which are
   Blake2b — so the zomes use the `sha2` crate.
 
 ## Version pinning
 
-Built against holonix `main-0.6`, which ships holochain 0.6.3. The zomes use
-`hdk =0.6.3` / `hdi =0.7.3`, the pairing that matches that conductor (`hdk`
-0.6.3 depends on `hdi` =0.7.3).
+Built against holonix `main-0.7`, which ships holochain 0.7.3. The zomes use
+`hdk =0.7.3` / `hdi =0.8.3`, the pairing that matches that conductor (`hdk`
+0.7.3 depends on `hdi` =0.8.3).
 
-`Cargo.lock` is seeded from holochain 0.6.3's own lockfile. This is load-bearing:
-holochain 0.6.3 is built against release-candidate versions of the RustCrypto
-stack (`digest 0.11.0-rc.3`, `sha1`/`sha2 0.11.0-rc.2`, `crypto-common
-0.2.0-rc.4`, `chacha20 0.10.0-rc.2`) and pre-release `curve25519-dalek`. A lock
-resolved from scratch picks the final releases of those crates, which are
-mutually incompatible with the rc-era ones, and the build fails deep inside
-`curve25519-dalek` or `kitsune2`. Do not regenerate the lockfile from scratch.
+`Cargo.lock` is seeded from holochain 0.7.3's own lockfile, so the test
+conductor is built from the same dependency versions upstream tested. When
+upgrading, start from the new release's lockfile rather than resolving from
+scratch.
+
+Holochain 0.7 cannot read 0.6 databases, and the DNA hash changed with the
+upgrade. Players on 0.6 and 0.7 builds are on separate networks, and games
+from a 0.6 install do not carry over.
 
 `.cargo/config.toml` selects getrandom's custom backend for the wasm target.
 Zome wasm runs in Holochain's wasmer host, which has no getrandom platform
 backend; the HDK registers one that calls through to the host, and this flag is
 what selects it. It is scoped to `wasm32-unknown-unknown` so native test builds
 still use the real OS backend.
+
+## License
+
+Copyright (C) 2026 Conor
+
+Licensed under the Cryptographic Autonomy License version 1.0. See
+[LICENSE](LICENSE). SPDX-License-Identifier: CAL-1.0

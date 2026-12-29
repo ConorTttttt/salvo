@@ -1,16 +1,19 @@
 //! Battleship coordinator zome.
 //!
-//! Every rule that needs to look at the DHT lives here: whose turn it is,
-//! whether a board was already committed, whether a reveal opens its
-//! commitment. The integrity zome next door holds only the rules that can be
-//! decided from a single op.
+//! The externs a client calls, and the replay that judges a whole game. The
+//! integrity zome next door holds the rules every peer enforces on each record
+//! as it arrives.
 
 pub mod game;
+pub mod lobby;
+pub mod replay;
 pub mod reveal;
 pub mod shot;
 pub mod signals;
 
 pub use game::*;
+pub use lobby::*;
+pub use replay::*;
 pub use reveal::*;
 pub use shot::*;
 pub use signals::*;
@@ -28,11 +31,11 @@ pub fn init() -> ExternResult<InitCallbackResult> {
     let mut functions = HashSet::new();
     functions.insert((zome_info()?.name, "recv_remote_signal".into()));
 
-    create_cap_grant(CapGrantEntry {
-        tag: "unrestricted-remote-signals".into(),
-        access: CapAccess::Unrestricted,
-        functions: GrantedFunctions::Listed(functions),
-    })?;
+    create_cap_grant(CapGrantEntry::new_zome_call_grant(
+        "unrestricted-remote-signals".into(),
+        GrantConstraint::Unrestricted,
+        GrantedFunctions::Listed(functions),
+    ))?;
 
     Ok(InitCallbackResult::Pass)
 }

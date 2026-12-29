@@ -104,6 +104,7 @@ export class LocalGame {
       case 'reveal':
         return 'reveal';
       case 'complete':
+      case 'cancelled':
         return 'complete';
     }
   }

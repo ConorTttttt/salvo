@@ -12,3 +12,7 @@ dist/
 
 ui/dist.zip
 sweep.timestamp
+.test-build/
+
+electron/.kangaroo/
+electron/dist/

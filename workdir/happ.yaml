@@ -1,6 +1,6 @@
 manifest_version: "0"
-name: battleship
-description: Two-player peer-to-peer Battleship with commit-reveal fairness proofs.
+name: salvo
+description: Two-player peer-to-peer naval battle game with commit-reveal fairness proofs.
 roles:
   - name: battleship
     provisioning:
