@@ -1,5 +1,8 @@
 # Salvo
 
+> **Alpha.** Expect bugs. Alpha builds find peers through Holochain's public test
+> servers, which may be unavailable at times, and games will not carry over to 1.0.
+
 A two-player naval battle game on Holochain. No server: the two players' conductors talk
 to each other directly, and the complete signed history of the game lives on the
 DHT so either side — or any peer holding the game hash — can prove afterwards

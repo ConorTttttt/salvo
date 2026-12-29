@@ -7,10 +7,11 @@ import { defineConfig } from "./src/main/defineConfig";
 export default defineConfig({
   appId: "io.github.conortttttt.salvo",
   productName: "Salvo",
-  // 0.2.0 is the first Holochain 0.7 build. Kangaroo keeps a separate conductor
-  // per breaking version, and 0.7 cannot open the databases 0.1.x (Holochain
-  // 0.6) created, so this must not go back to 0.1.x.
-  version: "0.2.0",
+  // Kangaroo derives the data folder and the network from the breaking part of
+  // the version. All 1.0.0-alpha.N builds share one of each, apart from the
+  // final 1.0.0, so nothing from the alpha carries over. Never reuse 0.1.x: its
+  // Holochain 0.6 databases cannot be opened by 0.7.
+  version: "1.0.0-alpha.1",
 
   // The bundled hApp lives in `pouch/` inside the Kangaroo checkout; drop
   // `salvo.webhapp` (from `../pack-webhapp.sh`) there. Optionally set
@@ -18,7 +19,7 @@ export default defineConfig({
   webhapp: undefined,
 
   // Upstream's public *test* servers, as shipped in the Kangaroo template.
-  // Point both at your own kitsune2-bootstrap-srv for a real release.
+  // Fine for the alpha; point both at your own kitsune2-bootstrap-srv for 1.0.
   bootstrapUrl: "https://dev-test-bootstrap2.holochain.org/",
   relayUrl: "https://dev-test-bootstrap2.holochain.org/",
 

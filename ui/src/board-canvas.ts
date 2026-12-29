@@ -807,7 +807,7 @@ export function drawBoard(canvas: HTMLCanvasElement, view: BoardView): void {
     }
 
     // Row letter (A–J)
-    ctx.font = `${rowActive ? 700 : 600} ${fontSize}px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.font = `${rowActive ? 700 : 600} ${fontSize}px "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace`;
     ctx.fillStyle = rowActive ? C.labelActive : C.label;
     ctx.textAlign = 'center';
     ctx.fillText(
@@ -817,7 +817,7 @@ export function drawBoard(canvas: HTMLCanvasElement, view: BoardView): void {
     );
 
     // Column digit (0–9)
-    ctx.font = `${colActive ? 700 : 600} ${fontSize}px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.font = `${colActive ? 700 : 600} ${fontSize}px "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace`;
     ctx.fillStyle = colActive ? C.labelActive : C.label;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
