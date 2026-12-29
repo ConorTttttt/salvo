@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0-alpha.2
+
+- Runs inside Game Hub: the lobby lists the members of your party by name, and
+  invites reach them on any page of Game Hub
+
 ## 1.0.0-alpha.1
 
 First public alpha.

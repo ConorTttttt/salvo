@@ -16,6 +16,7 @@ import {
   AppWebsocket,
   type ActionHash,
   type AgentPubKey,
+  type AppClient,
   type Signal,
   SignalType,
 } from '@holochain/client';
@@ -91,7 +92,7 @@ export function toHex(bytes: Uint8Array | number[]): string {
 
 export class BattleshipClient {
   private constructor(
-    private readonly client: AppWebsocket,
+    private readonly client: AppClient,
     readonly myPubKey: AgentPubKey,
   ) {}
 
@@ -99,6 +100,11 @@ export class BattleshipClient {
     const client = await AppWebsocket.connect(
       url ? { url: new URL(url) } : undefined,
     );
+    return new BattleshipClient(client, client.myPubKey);
+  }
+
+  /** Use a connection that the page around the game has already set up. */
+  static fromHost(client: AppClient): BattleshipClient {
     return new BattleshipClient(client, client.myPubKey);
   }
 

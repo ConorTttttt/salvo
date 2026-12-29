@@ -86,7 +86,7 @@
         <div class="lobby-header">
           <div>
             <h2>Naval Command Lobby</h2>
-            <p class="muted small">
+            <p class="muted small" id="lobby-intro">
               Invite a peer by their Holochain agent key, or paste a game hash to join an active match.
             </p>
           </div>
@@ -119,6 +119,15 @@
           <select id="turn-limit" data-testid="turn-limit"></select>
         </div>
         <div id="my-games" class="stack tight"></div>
+      </section>
+
+      <!-- In Game Hub: the party members who have the game -->
+      <section class="panel hidden" id="party-panel">
+        <div class="panel-head">
+          <h3>Your party</h3>
+          <span class="faint small">Players who have Salvo</span>
+        </div>
+        <div id="party-list" class="friends-grid" data-testid="party-list"></div>
       </section>
 
       <!-- Players advertising that they want a game -->

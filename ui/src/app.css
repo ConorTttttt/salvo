@@ -99,6 +99,17 @@
   display: none !important;
 }
 
+/* ========================== In Game Hub ========================== */
+
+/* The party replaces every way to find a player by key. */
+[data-host='game-hub'] :is(#ready-panel, #friends-panel, .lobby-forms, .star) {
+  display: none !important;
+}
+
+[data-host='game-hub'] .lobby-split {
+  grid-template-columns: 1fr;
+}
+
 /* ============================ Lobby ============================ */
 
 .lobby-header {

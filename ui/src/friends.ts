@@ -5,6 +5,7 @@
  */
 
 import { encodeHashToBase64, type AgentPubKey } from '@holochain/client';
+import { partyName } from './game-hub';
 
 const KEY = 'battleship:friends';
 
@@ -39,8 +40,9 @@ export function listFriends(): Array<[string, string]> {
   );
 }
 
+/** The nickname saved here, else the name they use in the party. */
 export function friendName(key: AgentPubKey | string): string | null {
-  return read()[b64(key)] ?? null;
+  return read()[b64(key)] ?? partyName(b64(key));
 }
 
 export function isFriend(key: AgentPubKey | string): boolean {

@@ -11,7 +11,7 @@ export default defineConfig({
   // the version. All 1.0.0-alpha.N builds share one of each, apart from the
   // final 1.0.0, so nothing from the alpha carries over. Never reuse 0.1.x: its
   // Holochain 0.6 databases cannot be opened by 0.7.
-  version: "1.0.0-alpha.1",
+  version: "1.0.0-alpha.2",
 
   // The bundled hApp lives in `pouch/` inside the Kangaroo checkout; drop
   // `salvo.webhapp` (from `../pack-webhapp.sh`) there. Optionally set

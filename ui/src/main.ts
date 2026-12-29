@@ -35,7 +35,7 @@ import {
 } from './holochain-client';
 import { LocalGame, sameAgent, type SecretBoard } from './game-state';
 import { cellAt, drawBoard } from './board-canvas';
-import { initTheme, toggleTheme, getTheme } from './theme';
+import { followHostTheme, initTheme, toggleTheme, getTheme } from './theme';
 import { toast, cleanError } from './toast';
 import {
   agentBadge,
@@ -53,6 +53,7 @@ import {
   removeFriend,
   setFriend,
 } from './friends';
+import { Party, inGameHub, type PartyMember } from './game-hub';
 import { InviteInbox } from './notices';
 import {
   DEFAULT_TURN_LIMIT,
@@ -125,6 +126,9 @@ const el = {
   selfBadge: $<HTMLSpanElement>('self-badge'),
   lobby: $<HTMLElement>('lobby'),
   notices: $<HTMLElement>('notices'),
+  lobbyIntro: $<HTMLParagraphElement>('lobby-intro'),
+  partyPanel: $<HTMLElement>('party-panel'),
+  partyList: $<HTMLDivElement>('party-list'),
   readyPanel: $<HTMLElement>('ready-panel'),
   readyToggle: $<HTMLButtonElement>('ready-toggle'),
   readyList: $<HTMLDivElement>('ready-list'),
@@ -270,6 +274,8 @@ function short(hash: Uint8Array): string {
 // ---------------------------------------------------------------------------
 
 let client: BattleshipClient;
+/** Set when the game runs inside Game Hub. */
+let party: Party | null = null;
 let game: LocalGame | null = null;
 /** Fleet being arranged during setup, before it is locked in. */
 let draftFleet: ShipPlacement[] = randomFleet();
@@ -879,6 +885,7 @@ function render(): void {
 
   el.lobby.classList.toggle('hidden', !inLobby);
   el.lobbySplit.classList.toggle('hidden', !inLobby);
+  el.partyPanel.classList.toggle('hidden', !inLobby || !party);
   el.readyPanel.classList.toggle('hidden', !inLobby);
   el.setup.classList.toggle('hidden', !inSetup);
   el.play.classList.toggle('hidden', !inPlay);
@@ -1843,7 +1850,10 @@ function inviteText(invite: PendingInvite): string {
 function announceInvites(invites: PendingInvite[]): void {
   if (invites.length === 0) return;
   playTurnStart();
-  for (const invite of invites) log(inviteText(invite), 'system');
+  for (const invite of invites) {
+    log(inviteText(invite), 'system');
+    party?.notify('Salvo', inviteText(invite));
+  }
   render();
 }
 
@@ -1905,6 +1915,54 @@ async function pollInvites(): Promise<void> {
     announceInvites(inbox.setFromDht(pending.filter((i) => i !== joined)));
   } catch {
     /* offline or not synced; the next poll retries */
+  }
+}
+
+let partyKey: string | null = null;
+
+function renderParty(members: PartyMember[]): void {
+  const key = members
+    .map((m) => `${encodeHashToBase64(m.agent)}:${m.name}:${m.online}`)
+    .join();
+  if (key === partyKey) return;
+  partyKey = key;
+
+  if (members.length === 0) {
+    el.partyList.replaceChildren(
+      Object.assign(document.createElement('div'), {
+        className: 'empty',
+        textContent: 'Nobody else in your party has added Salvo yet.',
+      }),
+    );
+    return;
+  }
+  el.partyList.replaceChildren(
+    ...members.map(({ agent, name, online }) => {
+      const row = document.createElement('div');
+      row.className = 'friend-card';
+      const invite = document.createElement('button');
+      invite.className = 'primary tiny';
+      invite.type = 'button';
+      invite.textContent = 'Invite';
+      invite.addEventListener('click', () => void inviteAgent(agent));
+      row.append(
+        agentBadge(agent, { size: 18, name }),
+        ...(online === undefined
+          ? []
+          : [pill(online ? 'Online' : 'Offline', online ? 'ok' : undefined)]),
+        invite,
+      );
+      return row;
+    }),
+  );
+}
+
+async function pollParty(): Promise<void> {
+  if (!party) return;
+  try {
+    renderParty(await party.members());
+  } catch {
+    /* the host is busy; keep the last list */
   }
 }
 
@@ -2255,7 +2313,20 @@ async function main(): Promise<void> {
     }
   });
 
-  client = await BattleshipClient.connect(import.meta.env.VITE_HC_APP_URL);
+  if (inGameHub()) {
+    party = await Party.connect();
+    client = BattleshipClient.fromHost(party.client);
+    document.body.dataset.host = 'game-hub';
+    followHostTheme(() => {
+      syncThemeGlyph();
+      render();
+    });
+    el.lobbyIntro.textContent = 'Invite someone from your party to a match.';
+    // Names first, so that the lists below do not start with keys.
+    await pollParty();
+  } else {
+    client = await BattleshipClient.connect(import.meta.env.VITE_HC_APP_URL);
+  }
   client.onSignal(onSignal);
   el.selfBadge.replaceChildren(agentBadge(client.myPubKey, { self: true }));
   await pollPeers();
@@ -2273,6 +2344,7 @@ async function main(): Promise<void> {
   setInterval(() => void refresh(), 6000);
   setInterval(() => void pollInvites(), 6000);
   setInterval(() => void pollReady(), 6000);
+  setInterval(() => void pollParty(), 6000);
   // So a player waiting in the lobby sees when it is their turn.
   setInterval(() => {
     if (!game) void renderHistory();

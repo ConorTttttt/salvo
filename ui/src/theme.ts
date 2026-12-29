@@ -7,13 +7,20 @@ export type Theme = 'light' | 'dark';
 
 const KEY = 'battleship:theme';
 
-function initial(): Theme {
+/** The theme the player chose with the button, if any. */
+function picked(): Theme | null {
   try {
     const stored = localStorage.getItem(KEY);
     if (stored === 'light' || stored === 'dark') return stored;
   } catch {
     /* private mode */
   }
+  return null;
+}
+
+function initial(): Theme {
+  const stored = picked();
+  if (stored) return stored;
   return typeof matchMedia === 'function' &&
     matchMedia('(prefers-color-scheme: light)').matches
     ? 'light'
@@ -21,6 +28,25 @@ function initial(): Theme {
 }
 
 let current: Theme = initial();
+
+/**
+ * In Game Hub, take the light or dark setting of the host and follow its
+ * changes, until the player picks a theme with the button in the game.
+ */
+export function followHostTheme(onChange: () => void): void {
+  const root = document.documentElement;
+  const update = (): void => {
+    const host = root.dataset.weaveColorScheme;
+    if (picked() || (host !== 'light' && host !== 'dark') || host === current) return;
+    current = host;
+    apply(current);
+    onChange();
+  };
+  update();
+  new MutationObserver(update).observe(root, {
+    attributeFilter: ['data-weave-color-scheme'],
+  });
+}
 
 function apply(t: Theme): void {
   document.documentElement.dataset.theme = t;
