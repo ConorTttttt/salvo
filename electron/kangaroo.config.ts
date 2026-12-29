@@ -5,15 +5,15 @@
 import { defineConfig } from "./src/main/defineConfig";
 
 export default defineConfig({
-  appId: "org.battleship.salvo",
-  productName: "Salvo",           // ← rename freely; this is just the window/app title
+  appId: "io.github.conortttttt.salvo",
+  productName: "Salvo",
   // 0.2.0 is the first Holochain 0.7 build. Kangaroo keeps a separate conductor
   // per breaking version, and 0.7 cannot open the databases 0.1.x (Holochain
   // 0.6) created, so this must not go back to 0.1.x.
   version: "0.2.0",
 
   // The bundled hApp lives in `pouch/` inside the Kangaroo checkout; drop
-  // `battleship.webhapp` (from `../pack-webhapp.sh`) there. Optionally set
+  // `salvo.webhapp` (from `../pack-webhapp.sh`) there. Optionally set
   // `webhapp` to a URL and sha256 for CI builds instead.
   webhapp: undefined,
 

@@ -1,6 +1,6 @@
-# Battleship hApp
+# Salvo
 
-Two-player Battleship on Holochain. No server: the two players' conductors talk
+A two-player naval battle game on Holochain. No server: the two players' conductors talk
 to each other directly, and the complete signed history of the game lives on the
 DHT so either side — or any peer holding the game hash — can prove afterwards
 that it was played straight.
@@ -112,7 +112,7 @@ and the network would never converge. So:
 Everything runs inside the holonix shell.
 
 ```sh
-nix develop -c ./build-happ.sh          # zome wasms -> battleship.dna -> battleship.happ
+nix develop -c ./build-happ.sh          # zome wasms -> battleship.dna -> salvo.happ
 nix develop -c cargo test -p battleship --lib     # the rules alone, in milliseconds
 nix develop -c cargo test -p battleship_tests -- --test-threads=1
 ```
@@ -199,3 +199,10 @@ Zome wasm runs in Holochain's wasmer host, which has no getrandom platform
 backend; the HDK registers one that calls through to the host, and this flag is
 what selects it. It is scoped to `wasm32-unknown-unknown` so native test builds
 still use the real OS backend.
+
+## License
+
+Copyright (C) 2026 Conor
+
+Licensed under the Cryptographic Autonomy License version 1.0. See
+[LICENSE](LICENSE). SPDX-License-Identifier: CAL-1.0

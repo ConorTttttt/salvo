@@ -23,8 +23,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [[ ! -f workdir/battleship.happ ]]; then
-  echo "workdir/battleship.happ not found - run ./build-happ.sh first" >&2
+if [[ ! -f workdir/salvo.happ ]]; then
+  echo "workdir/salvo.happ not found - run ./build-happ.sh first" >&2
   exit 1
 fi
 
@@ -46,7 +46,7 @@ fi
 
 echo "==> generating two sandboxes in $ROOT"
 hc sandbox clean >/dev/null 2>&1 || true
-echo "" | hc sandbox --piped -f "$ADMIN_PORTS" generate workdir/battleship.happ \
+echo "" | hc sandbox --piped -f "$ADMIN_PORTS" generate workdir/salvo.happ \
   -n 2 -a battleship --in-process-lair -d alice,bob --root "$ROOT" \
   network --bootstrap "http://$BOOT_ADDR" quic "http://$BOOT_ADDR" >/dev/null
 

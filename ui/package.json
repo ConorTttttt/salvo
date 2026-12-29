@@ -1,6 +1,7 @@
 {
-  "name": "battleship-ui",
+  "name": "salvo-ui",
   "version": "0.1.0",
+  "license": "CAL-1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +11,7 @@
     "test": "esbuild src/*.test.ts --bundle --platform=node --format=cjs --out-extension:.js=.cjs --outdir=.test-build --log-level=warning && node --test .test-build/*.cjs",
     "preview": "vite preview",
     "package": "npm run build && rm -f dist.zip && (cd dist && zip -qr ../dist.zip .)",
-    "app": "hc-spin -n 2 ../workdir/battleship.happ --ui-port 5173"
+    "app": "hc-spin -n 2 ../workdir/salvo.happ --ui-port 5173"
   },
   "dependencies": {
     "@holochain/client": "^0.21.3",

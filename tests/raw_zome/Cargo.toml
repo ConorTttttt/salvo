@@ -1,6 +1,7 @@
 [package]
 name = "raw_zome"
 version = "0.1.0"
+license = "CAL-1.0"
 edition = "2021"
 publish = false
 
