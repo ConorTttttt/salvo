@@ -1,0 +1,11 @@
+# Changelog
+
+## 1.0.0-alpha.1
+
+First public alpha.
+
+- Two-player games over Holochain 0.7, with sealed boards and an audit at the end
+- Lobby, invites, friends list and game history
+- Optional time limit per turn, resigning, and cancelling before the start
+- Repeat shots, conflicting answers and mismatched boards forfeit the game
+- Desktop installers for Windows, macOS and Linux (not code-signed)

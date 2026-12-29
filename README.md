@@ -8,6 +8,12 @@ to each other directly, and the complete signed history of the game lives on the
 DHT so either side — or any peer holding the game hash — can prove afterwards
 that it was played straight.
 
+![A game of Salvo in progress](docs/screenshot.png)
+
+To play, download an installer from
+[Releases](https://github.com/ConorTttttt/salvo/releases) and follow the
+[instructions](docs/release-notes.md).
+
 ## How fairness works
 
 Neither player can see the other's ships, and neither can move them once the

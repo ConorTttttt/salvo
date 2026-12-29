@@ -1,0 +1,61 @@
+# Builds installers for every OS. On a v* tag they are attached to a *draft*
+# pre-release, which someone then checks and publishes by hand.
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  webhapp:
+    uses: ./.github/workflows/webhapp.yml
+  installer:
+    needs: webhapp
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: linux }
+          - { os: windows-2022, target: win }
+          - { os: macos-15-intel, target: mac-x64 }
+          - { os: macos-latest, target: mac-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: webhapp
+          path: workdir
+      - run: ./electron/build.sh ${{ matrix.target }}
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.target }}
+          path: electron/dist/*
+          if-no-files-found: error
+  draft:
+    if: github.ref_type == 'tag'
+    needs: installer
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: dist
+          merge-multiple: true
+      - run: |
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --prerelease --verify-tag \
+            --title "Salvo ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}

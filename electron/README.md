@@ -12,35 +12,29 @@ The desktop build wraps `salvo.webhapp` with **Holochain Kangaroo**
 Holochain 0.7.x, matching this repo). Kangaroo bundles a conductor + lair
 keystore + the webhapp and serves the UI in a single Electron window.
 
-Kangaroo is a template you *fork*, not a dependency. This directory holds only
-the piece to drop into that fork:
+`build.sh` fetches Kangaroo at a pinned commit into `electron/.kangaroo/`, adds
+our `kangaroo.config.ts` and the webhapp, and builds an installer.
 
-| File | Goes to |
-| --- | --- |
-| `kangaroo.config.ts` | replaces the fork's `kangaroo.config.ts` |
-
-Salvo is a real two-player game — there is no computer opponent — so
-unlike some Kangaroo apps there is no bot to wire into the Electron main
-process. One install is one player.
-
-## 1. Build the webhapp
+## 1. Build locally
 
 ```bash
-nix develop -c ./pack-webhapp.sh
-# -> workdir/salvo.webhapp
+nix develop -c ./pack-webhapp.sh              # -> workdir/salvo.webhapp
+nix develop -c ./electron/build.sh linux      # -> electron/dist/
 ```
 
-## 2. Set up the fork
+Other targets are `win`, `mac-arm64` and `mac-x64`; build each on its own OS.
 
-```bash
-git clone -b main-0.7 https://github.com/holochain/kangaroo-electron salvo-kangaroo
-cd salvo-kangaroo
-cp ../electron/kangaroo.config.ts .
-cp ../workdir/salvo.webhapp pouch/
-yarn setup
-yarn dev                 # run locally
-# yarn build:linux | build:mac-arm64 | build:mac-x64 | build:windows
-```
+## 2. Release
+
+1. Set the version in `kangaroo.config.ts` and `ui/package.json`, and update
+   `CHANGELOG.md` and `docs/release-notes.md`.
+2. Tag the commit `v<version>` and push the tag. The `release` workflow builds one
+   webhapp, wraps it for every OS, and attaches the installers to a draft
+   pre-release.
+3. Test the installers, then publish the draft on GitHub.
+
+Players on different builds of the zomes cannot see each other, so all installers
+of a release must come from the same workflow run.
 
 ## 3. Play two players
 
@@ -49,9 +43,9 @@ Each install is one Holochain agent. To play:
 - **Two machines** — install on both, they find each other through the
   bootstrap and relay servers set as `bootstrapUrl` / `relayUrl` in
   `kangaroo.config.ts`. Both installs must use the same ones.
-- **One machine, for testing** — run the fork twice with separate data dirs:
-  `yarn dev` once, then `yarn dev -- --user-data-dir=/tmp/salvo-2` (or just use
-  the `hc-spin` dev loop above, which is simpler).
+- **One machine, for testing** — start the installed app twice, the second time
+  with `--profile second`, which gives it its own data and agent (or use the
+  `hc-spin` dev loop above, which is simpler).
 
 In-app: one player invites the other by agent key (or from the Friends list);
 the invite arrives as a toast — "‹name› invited you → join". Place fleets, lock

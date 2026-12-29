@@ -1,0 +1,21 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  webhapp:
+    uses: ./.github/workflows/webhapp.yml
+  sweettest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - uses: cachix/install-nix-action@v31
+      - uses: cachix/cachix-action@v16
+        with:
+          name: holochain-ci
+      - run: nix develop -c ./build-happ.sh
+      - run: nix develop -c cargo test -p battleship_tests -- --test-threads=1
