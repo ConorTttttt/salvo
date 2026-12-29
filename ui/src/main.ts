@@ -38,6 +38,7 @@ import { initTheme, toggleTheme, getTheme } from './theme';
 import { toast, cleanError } from './toast';
 import {
   agentBadge,
+  askConfirm,
   copyChip,
   friendStar,
   pill,
@@ -52,6 +53,13 @@ import {
   setFriend,
 } from './friends';
 import { InviteInbox } from './notices';
+import {
+  DEFAULT_TURN_LIMIT,
+  TURN_LIMITS,
+  clockView,
+  endingText,
+  formatLimit,
+} from './turn-clock';
 import { identiconSvg } from './identicon';
 import {
   GRID_SIZE,
@@ -60,6 +68,7 @@ import {
   shipSize,
   validateFleet,
   type BattleshipSignal,
+  type GameState,
   type GameVerification,
   type PendingInvite,
   type PlayerVerification,
@@ -126,6 +135,7 @@ const el = {
   invite: $<HTMLButtonElement>('invite'),
   inviteHash: $<HTMLInputElement>('invite-hash'),
   join: $<HTMLButtonElement>('join'),
+  turnLimit: $<HTMLSelectElement>('turn-limit'),
   myGames: $<HTMLDivElement>('my-games'),
   friendsPanel: $<HTMLElement>('friends-panel'),
   friendsList: $<HTMLDivElement>('friends-list'),
@@ -140,10 +150,16 @@ const el = {
   rotate: $<HTMLButtonElement>('rotate'),
   shuffle: $<HTMLButtonElement>('shuffle'),
   commit: $<HTMLButtonElement>('commit'),
+  cancelGame: $<HTMLButtonElement>('cancel-game'),
+  leaveSetup: $<HTMLButtonElement>('leave-setup'),
   setupHint: $<HTMLSpanElement>('setup-hint'),
   play: $<HTMLElement>('play'),
   playTitle: $<HTMLHeadingElement>('play-title'),
   opponentLine: $<HTMLDivElement>('opponent-line'),
+  turnClock: $<HTMLSpanElement>('turn-clock'),
+  claim: $<HTMLButtonElement>('claim'),
+  resign: $<HTMLButtonElement>('resign'),
+  leavePlay: $<HTMLButtonElement>('leave-play'),
   targetHint: $<HTMLDivElement>('target-hint'),
   postgameSummary: $<HTMLDivElement>('postgame-summary'),
   verifyBadge: $<HTMLDivElement>('verify-badge'),
@@ -284,6 +300,7 @@ function storageKey(gameHash: ActionHash): string {
   return `battleship:board:${encodeHashToBase64(gameHash)}`;
 }
 
+/** Throws if it cannot be saved: a board that is not kept must not be sealed. */
 function saveBoard(gameHash: ActionHash, board: SecretBoard): void {
   try {
     localStorage.setItem(
@@ -291,7 +308,7 @@ function saveBoard(gameHash: ActionHash, board: SecretBoard): void {
       JSON.stringify({ ships: board.ships, salt: Array.from(board.salt) }),
     );
   } catch {
-    log('Warning: could not save your board locally; do not reload this tab', 'system');
+    throw new Error('Could not save your board on this device, so it was not locked in');
   }
 }
 
@@ -426,7 +443,7 @@ function renderFleetRoster(ships: ShipPlacement[], shots: Map<string, boolean | 
   const summary = computeFleetStatus(ships, shots);
 
   // Header inline readout ("4 of 5 afloat")
-  el.fleetMeta.textContent =
+  el.fleetMeta.textContent = ships.length === 0 ? 'Board is not on this device' :
     summary.afloatCount === 0
       ? 'All vessels sunk'
       : `${summary.afloatCount} of ${summary.totalCount} afloat`;
@@ -473,13 +490,7 @@ function renderFleetRoster(ships: ShipPlacement[], shots: Map<string, boolean | 
  * unfinished business, not a mismatch.
  */
 function isMismatch(pv: PlayerVerification | null | undefined): boolean {
-  return (
-    !!pv &&
-    pv.revealed &&
-    (pv.commitmentMatches === false ||
-      pv.answersMatchBoard === false ||
-      pv.discrepancies.length > 0)
-  );
+  return !!pv?.brokeRules;
 }
 
 /** Confirmed sunk enemy vessels (known once the opponent reveals). */
@@ -572,27 +583,20 @@ function renderTurnBanner(): void {
     }
   } else if (finishedPhase()) {
     variant = game.iWon ? 'win' : 'loss';
-    const summary = computeMatchSummary({
-      myShots: game.firedAt,
-      theirShots: game.incoming,
-      myShips: game.board?.ships ?? draftFleet,
-      opponentShips: opponentFleet,
-      nextTurn: game.state?.nextTurn ?? 0,
-    });
-    const turnsText =
-      summary.totalTurns === 1
-        ? '1 turn played'
-        : `${summary.totalTurns} turns played`;
-    title = game.iWon
-      ? `Victory — ${turnsText}`
-      : `Defeat — ${turnsText}`;
+    const turns = game.state?.nextTurn ?? 0;
+    title = endingText(game.state?.endedBy ?? 'fleetSunk', game.iWon);
+    if (game.state?.endedBy === 'fleetSunk') {
+      title += ` — ${turns} turn${turns === 1 ? '' : 's'} played`;
+    }
     if (game.phase === 'complete') {
-      subtitle = opponentFleet.length
+      subtitle = lastVerification?.verified
         ? 'Both fleets revealed and cryptographically verified'
-        : 'Engagement complete';
+        : 'Both fleets revealed';
+    } else if (!game.iRevealed && game.board) {
+      subtitle = 'Reveal your board to complete the audit';
     } else {
       subtitle = opponentFleet.length
-        ? 'Opponent fleet revealed · reveal your board to complete audit'
+        ? 'Opponent fleet revealed'
         : 'Awaiting opponent board reveal';
     }
   }
@@ -898,7 +902,11 @@ function render(): void {
   if (inSetup) {
     const chip = copyChip(encodeHashToBase64(game.gameHash), `game ${short(game.gameHash)}`);
     chip.classList.add('tiny');
-    el.setupStatus.replaceChildren(pill(sText, sTone), chip);
+    el.setupStatus.replaceChildren(
+      pill(sText, sTone),
+      pill(formatLimit(state?.turnLimitSecs ?? null)),
+      chip,
+    );
   } else {
     el.setupStatus.replaceChildren();
   }
@@ -910,8 +918,8 @@ function render(): void {
     : 'Combat Sector';
 
   if (inSetup) {
-    const locked = game.iCommitted;
-    const ships = locked ? game.board?.ships ?? draftFleet : draftFleet;
+    const locked = game.iCommitted || committing;
+    const ships = game.iCommitted ? game.board?.ships ?? [] : draftFleet;
     const ghost = locked ? null : carriedGhost();
     el.setupBoard.classList.toggle('interactive', !locked);
     drawBoard(el.setupBoard, {
@@ -926,8 +934,12 @@ function render(): void {
     el.rotate.disabled = locked || !carrying;
     el.shuffle.disabled = locked;
     el.commit.disabled = locked || !!carrying || problem !== null;
-    el.setupHint.textContent = locked
-      ? 'Commitment published — awaiting opponent layout'
+    el.setupHint.textContent = committing
+      ? 'Locking in your board…'
+      : locked
+      ? game.board
+        ? 'Commitment published — awaiting opponent layout'
+        : 'Your sealed board is not on this device, so you cannot play it. Cancel the game to start again.'
       : carrying
         ? `Placing ${SHIP_LABELS[carrying]} — click to drop, press R to rotate`
         : problem ?? 'Arrange vessels, then lock in your board commitment';
@@ -939,7 +951,7 @@ function render(): void {
     [...game.firedAt.values()].some((v) => v === null);
   const p = pending ? pulsePhase() : undefined;
 
-  const myShips = game.board?.ships ?? draftFleet;
+  const myShips = game.board?.ships ?? [];
 
   // Equal-weight side-by-side layout during Reveal / Complete
   el.boards.classList.toggle('endgame', finished);
@@ -989,6 +1001,9 @@ function render(): void {
     !!game.board;
   el.reveal.classList.toggle('hidden', !canReveal);
   el.verify.classList.toggle('hidden', !finished);
+  el.resign.classList.toggle('hidden', state?.status !== 'inProgress');
+  el.leavePlay.classList.toggle('hidden', finished);
+  renderClock();
   el.rematch.classList.toggle('hidden', !finished || !game.opponent);
   const asked = rematchInvite();
   el.rematch.disabled = !!asked && joining.has(encodeHashToBase64(asked.gameHash));
@@ -1114,7 +1129,7 @@ function renderVerification(): void {
       flagRow('Commitment opens', pv.commitmentMatches),
       flagRow('Answers match revealed board', pv.answersMatchBoard),
     );
-    for (const d of pv.revealed ? pv.discrepancies : []) {
+    for (const d of pv.revealed || pv.brokeRules ? pv.discrepancies : []) {
       const li = document.createElement('li');
       li.className = 'bad';
       li.textContent = d;
@@ -1136,30 +1151,103 @@ function renderVerification(): void {
 // ---------------------------------------------------------------------------
 
 /**
+ * Open our board without being asked once the game is over: the winner forfeits
+ * if they never do. Not after a timeout, though. If the opponent's move was
+ * played in time but is still on its way, the claim is void and play resumes,
+ * and by then our board would be public. The player can still do it by hand.
+ */
+function shouldAutoReveal(state: GameState, iRevealed: boolean): boolean {
+  return state.status === 'reveal' && !iRevealed && state.endedBy !== 'turnTimeout';
+}
+
+/** Back to the lobby. The game carries on, and can be reopened from history. */
+function leaveGame(): void {
+  game = null;
+  hover = null;
+  carrying = null;
+  kbdFocused = false;
+  pointerOnTarget = false;
+  lastPhase = null;
+  suppressTurnAudio = true;
+  lastFiredCoordinate = null;
+  opponentFleet = [];
+  lastVerification = null;
+  el.inviteHash.value = '';
+  el.verification.classList.add('hidden');
+  renderFriends();
+  void renderHistory();
+  void pollReady();
+  render();
+}
+
+/** A board is on its way to being sealed, so it must not be rearranged. */
+let committing = false;
+let claiming = false;
+let lastClaimAt = 0;
+
+/** Ask the zome for the win. It refuses if the opponent has moved after all. */
+async function claimTimeout(): Promise<void> {
+  if (!game || claiming) return;
+  claiming = true;
+  lastClaimAt = Date.now();
+  try {
+    await client.claimTimeout(game.gameHash);
+  } catch (e) {
+    log(`Could not claim on time: ${cleanError(e)}`, 'system');
+  } finally {
+    claiming = false;
+  }
+  await refresh();
+}
+
+/** Runs every second; everything else waits for a refresh. */
+function renderClock(): void {
+  const state = game?.state;
+  const view =
+    game && state ? clockView(state, game.isMyTurn, game.iWon, Date.now()) : null;
+  el.turnClock.classList.toggle('hidden', !view);
+  el.turnClock.classList.toggle('urgent', !!view?.urgent);
+  el.turnClock.textContent = view?.text ?? '';
+  el.claim.classList.toggle('hidden', !view?.claimReveal);
+  // Both players agreed to the limit, so claim without asking. Retry slowly if
+  // refused: the opponent's move may be about to arrive.
+  if (view?.claimTurn && Date.now() - lastClaimAt > 10_000) void claimTimeout();
+}
+
+/**
  * Re-read the game from the DHT, answer anything owed to the opponent, and
  * redraw. Every action funnels through here rather than patching state
  * locally, so the screen always reflects what the network actually holds.
  */
 async function refresh(): Promise<void> {
   if (!game || refreshing) return;
+  // The player may leave, or open another game, while we wait on the network.
+  const g = game;
   refreshing = true;
   try {
-    game.state = await client.getGameState(game.gameHash);
+    const before = g.state;
+    g.state = await client.getGameState(g.gameHash);
+    if (game !== g) return;
+    if (g.state.status === 'cancelled') {
+      toast('Game cancelled', 'info');
+      leaveGame();
+      return;
+    }
 
     // Answer any shot fired at us, honestly, from the local board.
-    const pending = game.unansweredIncoming();
-    if (pending && game.board) {
-      await client.answerShotWithBoard(pending.shotHash, game.board.ships);
-      game.state = await client.getGameState(game.gameHash);
-      const answered = game.theirShots.find(
+    const pending = g.unansweredIncoming();
+    if (pending && g.board && g.state.status === 'inProgress') {
+      await client.answerShotWithBoard(pending.shotHash, g.board.ships);
+      g.state = await client.getGameState(g.gameHash);
+      const answered = g.theirShots.find(
         (s) => s.coordinate === pending.coordinate,
       );
       const turnNum = (answered?.turn ?? pending.turn) + 1;
       const key = `shot:opp:${pending.coordinate}`;
       if (answered?.hit === true) {
         const sunkMine = findSunkShipAt(
-          game.board.ships,
-          game.incoming,
+          g.board.ships,
+          g.incoming,
           pending.coordinate,
         );
         if (sunkMine) {
@@ -1190,12 +1278,27 @@ async function refresh(): Promise<void> {
       }
     }
 
+    if (game !== g) return;
+
+    if (g.state.endedBy && before && !before.endedBy) {
+      const text = endingText(g.state.endedBy, g.iWon);
+      log(text, 'system');
+      toast(text, g.iWon ? 'success' : 'info');
+    }
+    if (g.board && shouldAutoReveal(g.state, g.iRevealed)) {
+      await client.revealBoard(g.gameHash, g.board.ships, g.board.salt);
+      log('Your board was revealed for the audit', 'system');
+      g.state = await client.getGameState(g.gameHash);
+      if (game !== g) return;
+    }
+
     // Once boards are open, fetch the opponent's fleet so it can be drawn,
     // and run the audit. Before the reveal there is nothing to fetch.
-    if (game.state.status === 'reveal' || game.state.status === 'complete') {
-      const opponent = game.opponent;
+    if (g.state.status === 'reveal' || g.state.status === 'complete') {
+      const opponent = g.opponent;
       if (opponent && opponentFleet.length === 0) {
-        const reveals = await client.getReveals(game.gameHash);
+        const reveals = await client.getReveals(g.gameHash);
+        if (game !== g) return;
         const theirs = reveals.find((r) => sameAgent(r.agent, opponent));
         if (theirs) {
           opponentFleet = theirs.ships;
@@ -1207,13 +1310,15 @@ async function refresh(): Promise<void> {
           }
         }
       }
-      lastVerification = await client.verifyGame(game.gameHash);
+      const verification = await client.verifyGame(g.gameHash);
+      if (game !== g) return;
+      lastVerification = verification;
     }
   } catch (e) {
     // Eventual consistency: a read can briefly 404 before gossip catches up.
-    log(`Re-read pending: ${cleanError(e)}`, 'system');
+    if (game === g) log(`Re-read pending: ${cleanError(e)}`, 'system');
   } finally {
-    const nextPhase = game ? game.phase : null;
+    const nextPhase = game?.phase ?? null;
     if (
       !suppressTurnAudio &&
       nextPhase === 'myTurn' &&
@@ -1226,23 +1331,59 @@ async function refresh(): Promise<void> {
     suppressTurnAudio = false;
     refreshing = false;
     render();
+    if (game && game !== g) void refresh();
   }
 }
 
 async function enterGame(gameHash: ActionHash): Promise<void> {
   game = new LocalGame(gameHash, client.myPubKey);
   game.board = loadBoard(gameHash);
-  if (game.board) draftFleet = game.board.ships;
+  // Never offer the last game's layout again: that opponent has seen it.
+  draftFleet = game.board?.ships ?? randomFleet();
+  carrying = null;
+  lastPhase = null;
+  suppressTurnAudio = true;
+  lastFiredCoordinate = null;
   opponentFleet = [];
   lastVerification = null;
   el.inviteHash.value = encodeHashToBase64(gameHash);
   await refresh();
 }
 
-/** Create a game invite for `guest` and open it. */
-async function inviteAgent(guest: AgentPubKey): Promise<void> {
+const TURN_LIMIT_KEY = 'battleship:turnLimit';
+
+function chosenTurnLimit(): number | null {
+  return el.turnLimit.value === '' ? null : Number(el.turnLimit.value);
+}
+
+function initTurnLimit(): void {
+  el.turnLimit.replaceChildren(
+    ...TURN_LIMITS.map((secs) => new Option(formatLimit(secs), secs === null ? '' : String(secs))),
+  );
+  let saved: string | null = null;
   try {
-    const gameHash = await client.createGameInvite(guest);
+    saved = localStorage.getItem(TURN_LIMIT_KEY);
+  } catch {
+    /* private mode */
+  }
+  const known = Array.from(el.turnLimit.options).some((o) => o.value === saved);
+  el.turnLimit.value = known ? saved! : String(DEFAULT_TURN_LIMIT);
+  el.turnLimit.addEventListener('change', () => {
+    try {
+      localStorage.setItem(TURN_LIMIT_KEY, el.turnLimit.value);
+    } catch {
+      /* private mode */
+    }
+  });
+}
+
+/** Create a game invite for `guest` and open it. */
+async function inviteAgent(
+  guest: AgentPubKey,
+  turnLimitSecs: number | null = chosenTurnLimit(),
+): Promise<void> {
+  try {
+    const gameHash = await client.createGameInvite(guest, turnLimitSecs);
     const b64 = encodeHashToBase64(gameHash);
     const who = friendName(guest) ?? short(guest);
     log(`Invited ${who} — game ${short(gameHash)}`, 'system');
@@ -1272,6 +1413,7 @@ el.invite.addEventListener('click', () => {
 el.rematch.addEventListener('click', async () => {
   const opponent = game?.opponent;
   if (!opponent) return;
+  const turnLimitSecs = game?.state?.turnLimitSecs ?? null;
   // If they have already asked, join theirs rather than starting a second game.
   const theirs = rematchInvite();
 
@@ -1285,25 +1427,31 @@ el.rematch.addEventListener('click', async () => {
   el.verification.classList.add('hidden');
 
   if (theirs) await joinByHash(theirs.gameHash);
-  else await inviteAgent(opponent);
+  else await inviteAgent(opponent, turnLimitSecs);
 });
 
-el.newGame.addEventListener('click', () => {
-  game = null;
-  hover = null;
-  kbdFocused = false;
-  pointerOnTarget = false;
-  lastPhase = null;
-  suppressTurnAudio = true;
-  opponentFleet = [];
-  lastVerification = null;
-  el.inviteHash.value = '';
-  el.verification.classList.add('hidden');
-  renderFriends();
-  void renderHistory();
-  void pollReady();
-  render();
+for (const button of [el.newGame, el.leaveSetup, el.leavePlay]) {
+  button.addEventListener('click', leaveGame);
+}
+
+async function resign(question: string, confirm: string): Promise<void> {
+  const g = game;
+  if (!g || !(await askConfirm(question, confirm)) || game !== g) return;
+  try {
+    await client.resignGame(g.gameHash);
+    await refresh();
+  } catch (e) {
+    toast(cleanError(e), 'error');
+  }
+}
+
+el.resign.addEventListener('click', () => {
+  void resign('Resign this game? Your opponent wins.', 'Resign');
 });
+el.cancelGame.addEventListener('click', () => {
+  void resign('Cancel this game for both players?', 'Cancel game');
+});
+el.claim.addEventListener('click', () => void claimTimeout());
 
 el.friendAdd.addEventListener('click', () => {
   const raw = el.friendKey.value.trim();
@@ -1412,7 +1560,7 @@ el.setupBoard.addEventListener('contextmenu', (event) => {
 });
 
 el.setupBoard.addEventListener('click', (event) => {
-  if (!game || game.iCommitted) return;
+  if (!game || game.iCommitted || committing) return;
   const cell = cellAt(el.setupBoard, event);
   if (!cell) return;
   if (carrying) dropAt(cell.row, cell.col);
@@ -1431,26 +1579,46 @@ window.addEventListener('keydown', (event) => {
 });
 
 el.commit.addEventListener('click', async () => {
-  if (!game || game.iCommitted || carrying) return;
+  if (!game || game.iCommitted || carrying || committing) return;
   const problem = validateFleet(draftFleet);
   if (problem) {
     el.setupHint.textContent = problem;
     return;
   }
+  // One at a time: a second attempt would save a board other than the sealed one.
+  committing = true;
+  render();
   try {
-    const salt = randomSalt();
-    const boardHash = await computeBoardHash(draftFleet, salt);
-    await client.commitBoard(game.gameHash, boardHash);
-
-    game.board = { ships: draftFleet, salt };
-    saveBoard(game.gameHash, game.board);
+    const g = game;
+    const board: SecretBoard = { ships: draftFleet, salt: randomSalt() };
+    const boardHash = await computeBoardHash(board.ships, board.salt);
+    // Save first. A sealed board we cannot open again is a lost game, whereas
+    // a saved board that was never sealed does no harm.
+    const previous = loadBoard(g.gameHash);
+    saveBoard(g.gameHash, board);
+    try {
+      await client.commitBoard(g.gameHash, boardHash);
+    } catch (e) {
+      // An earlier attempt did go through, so that board is the sealed one.
+      if (previous && cleanError(e).includes('already committed')) {
+        saveBoard(g.gameHash, previous);
+        g.board = previous;
+        await refresh();
+        return;
+      }
+      throw e;
+    }
+    g.board = board;
     el.setupHint.textContent = '';
     log('Board commitment locked — publishing SHA-256 digest', 'system');
     toast('Board locked in', 'success');
     await refresh();
   } catch (e) {
-    el.setupHint.textContent = cleanError(e);
+    log(`Could not lock in your board: ${cleanError(e)}`, 'system');
     toast(cleanError(e), 'error');
+  } finally {
+    committing = false;
+    render();
   }
 });
 
@@ -1578,12 +1746,22 @@ el.targetBoard.addEventListener('click', (event) => {
 // ---------------------------------------------------------------------------
 
 function onSignal(signal: BattleshipSignal): void {
+  // Any peer can send a signal, and we may have several games going. Only the
+  // one on screen may speak here; the rest just update the history list.
+  if (
+    signal.type !== 'invited' &&
+    (!game || encodeHashToBase64(signal.gameHash) !== encodeHashToBase64(game.gameHash))
+  ) {
+    if (!game) void renderHistory();
+    return;
+  }
   switch (signal.type) {
     case 'invited': {
       const invite = {
         gameHash: signal.gameHash,
         host: signal.host,
         createdAt: Date.now() * 1000,
+        turnLimitSecs: signal.turnLimitSecs,
       };
       if (inbox.addSignalled(invite)) announceInvites([invite]);
       return;
@@ -1627,15 +1805,8 @@ function onSignal(signal: BattleshipSignal): void {
       lastFiredCoordinate = null;
       break;
     }
-    case 'gameOver': {
-      const won = sameAgent(signal.winner, client.myPubKey);
-      log(won ? 'Engagement over — victory confirmed' : 'Engagement over — fleet lost', 'sunk');
-      toast(
-        won ? 'Game over — you win' : 'Game over — opponent wins',
-        won ? 'success' : 'info',
-      );
-      break;
-    }
+    case 'gameOver':
+      break; // announced by `refresh`, from the record
     case 'boardRevealed':
       log(`${short(signal.revealer)} revealed their fleet`, 'system');
       break;
@@ -1664,9 +1835,8 @@ function rematchInvite(): PendingInvite | null {
 
 function inviteText(invite: PendingInvite): string {
   const who = friendName(invite.host) ?? shortHash(invite.host, 6);
-  return invite === rematchInvite()
-    ? `${who} wants a rematch`
-    : `${who} invited you to a game`;
+  const what = invite === rematchInvite() ? 'wants a rematch' : 'invited you to a game';
+  return `${who} ${what} · ${formatLimit(invite.turnLimitSecs)}`;
 }
 
 function announceInvites(invites: PendingInvite[]): void {
@@ -1892,7 +2062,22 @@ function renderFriends(): void {
   );
 }
 
+/** Games that can no longer change, so need not be read again. */
+const settled = new Map<string, GameState>();
+let historyKey = '';
+let historyRun = 0;
+
+async function historyState(h: ActionHash): Promise<GameState> {
+  const key = encodeHashToBase64(h);
+  const known = settled.get(key);
+  if (known) return known;
+  const state = await client.getGameState(h);
+  if (state.status === 'complete' || state.status === 'cancelled') settled.set(key, state);
+  return state;
+}
+
 async function renderHistory(): Promise<void> {
+  const run = ++historyRun;
   let hashes: ActionHash[] = [];
   try {
     hashes = await client.getMyGames();
@@ -1905,8 +2090,7 @@ async function renderHistory(): Promise<void> {
   const states = (
     await Promise.all(
       hashes.map((h) =>
-        client
-          .getGameState(h)
+        historyState(h)
           .then((s) => ({ h, s }))
           .catch(() => null),
       ),
@@ -1916,7 +2100,17 @@ async function renderHistory(): Promise<void> {
       x !== null,
   );
 
+  if (run !== historyRun) return; // a newer read has started
+
   states.sort((a, b) => b.s.createdAt - a.s.createdAt);
+
+  // Finish off games that ended while they were not on screen.
+  for (const { h, s } of states) {
+    const iRevealed = sameAgent(s.host, client.myPubKey) ? s.hostRevealed : s.guestRevealed;
+    const board = shouldAutoReveal(s, iRevealed) ? loadBoard(h) : null;
+    // Refused if `refresh` got there first; nothing more to do then.
+    if (board) void client.revealBoard(h, board.ships, board.salt).catch(() => {});
+  }
 
   if (states.length === 0) {
     el.historyList.replaceChildren(
@@ -1929,23 +2123,34 @@ async function renderHistory(): Promise<void> {
   }
 
   const me = client.myPubKey;
+  // This runs on a timer. Rebuild only on change, so a click is never lost.
+  const historyNow = states
+    .map(({ h, s }) => {
+      const opp = sameAgent(s.host, me) ? s.guest : s.host;
+      const turn = sameAgent(s.currentTurn, me);
+      return [encodeHashToBase64(h), s.status, s.endedBy, sameAgent(s.winner, me), turn,
+        friendName(opp), relativeTime(s.createdAt / 1000)].join('|');
+    })
+    .join('\n');
+  if (historyNow === historyKey) return;
+  historyKey = historyNow;
   el.historyList.replaceChildren(
     ...states.map(({ h, s }) => {
       const opp = sameAgent(s.host, me) ? s.guest : s.host;
-      const decided = s.status === 'complete' || s.status === 'reveal';
       const iWon = !!s.winner && sameAgent(s.winner, me);
 
       let result: HTMLElement;
-      let resumable = false;
-      if (decided) {
-        result = pill(iWon ? 'Won' : 'Lost', iWon ? 'ok' : 'danger');
-        if (s.status === 'reveal') result.title = 'Decided — reveals still pending';
+      if (s.endedBy) {
+        result = s.winner
+          ? pill(iWon ? 'Won' : 'Lost', iWon ? 'ok' : 'danger')
+          : pill(s.status === 'cancelled' ? 'Cancelled' : 'No winner');
+        result.title = endingText(s.endedBy, iWon);
       } else if (s.status === 'inProgress') {
-        result = pill('In progress', 'warn');
-        resumable = true;
+        result = sameAgent(s.currentTurn, me)
+          ? pill('Your turn', 'ok')
+          : pill('In progress', 'warn');
       } else {
         result = pill('Setup');
-        resumable = true;
       }
 
       const row = document.createElement('div');
@@ -1972,11 +2177,11 @@ async function renderHistory(): Promise<void> {
       when.className = 'faint small';
       when.textContent = relativeTime(s.createdAt / 1000);
       right.appendChild(when);
-      if (resumable) {
+      if (s.status !== 'cancelled') {
         const open = document.createElement('button');
         open.className = 'secondary tiny';
         open.type = 'button';
-        open.textContent = s.status === 'inProgress' ? 'Resume' : 'Open';
+        open.textContent = s.endedBy ? 'View' : s.status === 'inProgress' ? 'Resume' : 'Open';
         open.addEventListener('click', () => void enterGame(h));
         right.appendChild(open);
       }
@@ -2019,6 +2224,8 @@ async function main(): Promise<void> {
     syncSoundButton();
   });
 
+  initTurnLimit();
+
   syncThemeGlyph();
   el.themeToggle.addEventListener('click', () => {
     toggleTheme();
@@ -2060,10 +2267,15 @@ async function main(): Promise<void> {
   void pollReady();
   log('Connected — source chain is local; peers sync in the background', 'system');
 
+  setInterval(renderClock, 1000);
   setInterval(() => void pollPeers(), 6000);
   setInterval(() => void refresh(), 6000);
   setInterval(() => void pollInvites(), 6000);
   setInterval(() => void pollReady(), 6000);
+  // So a player waiting in the lobby sees when it is their turn.
+  setInterval(() => {
+    if (!game) void renderHistory();
+  }, 6000);
 }
 
 void main().catch((e) => {

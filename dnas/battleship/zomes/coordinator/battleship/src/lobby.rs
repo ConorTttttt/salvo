@@ -20,6 +20,7 @@ pub struct PendingInvite {
     pub game_hash: ActionHash,
     pub host: AgentPubKey,
     pub created_at: Timestamp,
+    pub turn_limit_secs: Option<u32>,
 }
 
 /// Someone advertising that they want a game.
@@ -61,10 +62,15 @@ pub fn get_pending_invites(_: ()) -> ExternResult<Vec<PendingInvite>> {
         if invite.guest_agent != me || host != link.author {
             continue;
         }
+        // Cancelled by the host, or declined.
+        if get_game_state(game_hash.clone())?.ended_by.is_some() {
+            continue;
+        }
         invites.push(PendingInvite {
             game_hash,
             host,
             created_at: record.action().timestamp(),
+            turn_limit_secs: invite.turn_limit_secs,
         });
     }
     invites.sort_by_key(|i| core::cmp::Reverse(i.created_at));

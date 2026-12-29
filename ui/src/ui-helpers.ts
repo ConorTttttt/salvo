@@ -143,6 +143,36 @@ export function askText(
   });
 }
 
+/** Ask a yes/no question. Resolves to false if dismissed. */
+export function askConfirm(question: string, confirm: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'ask-dialog';
+    const text = document.createElement('p');
+    text.textContent = question;
+    const row = document.createElement('div');
+    row.className = 'ask-actions';
+    const no = document.createElement('button');
+    no.type = 'button';
+    no.className = 'ghost';
+    no.textContent = 'Keep playing';
+    no.addEventListener('click', () => dialog.close());
+    const yes = document.createElement('button');
+    yes.type = 'button';
+    yes.className = 'primary';
+    yes.textContent = confirm;
+    yes.addEventListener('click', () => dialog.close('ok'));
+    row.append(no, yes);
+    dialog.append(text, row);
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'ok');
+    });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  });
+}
+
 /**
  * A ★ toggle that saves/removes an agent as a local friend. Asks for a
  * nickname on add. Calls `onChange` after either so the caller can re-render.

@@ -23,7 +23,10 @@
 //!   legality) **and** the backward-pointing relational facts - that a record
 //!   names a real game (`must_get_valid_record` on `game_hash`), was authored
 //!   by one of that game's two players, and, for a `ShotResult`, that its
-//!   `shooter` field is the real author of the `Shot` it answers. These derefs
+//!   `shooter` field is the real author of the `Shot` it answers. A `Shot` also
+//!   names the move it follows, so firing out of turn, or before answering the
+//!   last shot, is rejected by every peer. A `TimeoutClaim` is checked against
+//!   the timestamp of the record that started the clock. These derefs
 //!   point at records created earlier in the game, so they resolve on the
 //!   first validation pass.
 //!
@@ -35,18 +38,20 @@
 //!   yet - so every such link would park on `UnresolvedDependencies`. It is
 //!   also unnecessary here: see the next point.
 //!
-//! * **Coordinator, but load-bearing anyway:** collection membership - "this
-//!   linked record actually belongs to this game" - is filtered in the shared
-//!   readers `load_shots` / `find_commitment` / `find_reveal`. Those are called
-//!   by both `get_game_state` and `verify_game`, so a record linked into the
-//!   wrong game's collection is ignored by every honest client *and* by the
-//!   audit. A modified coordinator that skips the filter only corrupts its own
-//!   local view.
+//! * **Coordinator, but load-bearing anyway:** everything that needs the whole
+//!   collection - which linked records belong to this game, whether a cell was
+//!   fired at twice, whether a player contradicted themselves, whether a
+//!   timeout claim beat the opponent's move, who won. All of it is decided by
+//!   one pure function, `replay` in the coordinator, used by both
+//!   `get_game_state` and `verify_game`. Every honest peer runs it over the
+//!   same signed records, so a modified coordinator only fools itself.
 //!
-//! * **Coordinator, genuinely advisory:** whose turn it is, whether both
-//!   boards are sealed, whether the game is over. These need the whole
-//!   collection and a modified peer can lie about them mid-game; `verify_game`
-//!   is what settles the record at the end.
+//! ## Timestamps
+//!
+//! Time limits compare action timestamps, which are set by their authors. A
+//! modified client can lie about its own clock, within the bounds of its source
+//! chain, where timestamps may not run backwards. There is no neutral clock in
+//! a two-player peer-to-peer game to do better with.
 
 use hdi::prelude::*;
 
@@ -79,15 +84,28 @@ fn validate_player_in_game(
     game_hash: &ActionHash,
     author: &AgentPubKey,
 ) -> ExternResult<ValidateCallbackResult> {
+    Ok(match game_for_player(game_hash, author)? {
+        Ok(_) => ValidateCallbackResult::Valid,
+        Err(reason) => ValidateCallbackResult::Invalid(reason),
+    })
+}
+
+/// The host and invite of a game `author` plays in, or why it is not one.
+fn game_for_player(
+    game_hash: &ActionHash,
+    author: &AgentPubKey,
+) -> ExternResult<Result<(AgentPubKey, GameInvite), String>> {
     let record = must_get_valid_record(game_hash.clone())?;
     let host = record.action().author().clone();
     let Some(invite) = app_entry::<GameInvite>(&record) else {
-        return invalid("game_hash must name a GameInvite");
+        return Ok(Err("game_hash must name a GameInvite".into()));
     };
     if author != &host && author != &invite.guest_agent {
-        return invalid("only the two players named by a game may publish records in it");
+        return Ok(Err(
+            "only the two players named by a game may publish records in it".into(),
+        ));
     }
-    Ok(ValidateCallbackResult::Valid)
+    Ok(Ok((host, invite)))
 }
 
 pub fn validate_game_invite(invite: &GameInvite, author: &AgentPubKey) -> ExternResult<ValidateCallbackResult> {
@@ -96,6 +114,13 @@ pub fn validate_game_invite(invite: &GameInvite, author: &AgentPubKey) -> Extern
             "grid_size must be {GRID_SIZE}, found {}",
             invite.grid_size
         ));
+    }
+    if let Some(secs) = invite.turn_limit_secs {
+        if !(MIN_TURN_LIMIT_SECS..=MAX_TURN_LIMIT_SECS).contains(&secs) {
+            return invalid(format!(
+                "turn limit must be {MIN_TURN_LIMIT_SECS} to {MAX_TURN_LIMIT_SECS} seconds, found {secs}"
+            ));
+        }
     }
     // A game needs two distinct players.
     if &invite.guest_agent == author {
@@ -129,7 +154,39 @@ pub fn validate_shot(shot: &Shot, author: &AgentPubKey) -> ExternResult<Validate
     if &shot.shooter != author {
         return invalid("shooter must be the author of the shot");
     }
-    validate_player_in_game(&shot.game_hash, author)
+    let (host, invite) = match game_for_player(&shot.game_hash, author)? {
+        Ok(game) => game,
+        Err(reason) => return invalid(reason),
+    };
+    // The host takes the even turns, starting at 0.
+    if (shot.turn % 2 == 0) != (author == &host) {
+        return invalid(format!("turn {} belongs to the other player", shot.turn));
+    }
+
+    let previous = must_get_valid_record(shot.previous.clone())?;
+    if shot.turn == 0 {
+        let opens = app_entry::<BoardCommitment>(&previous)
+            .is_some_and(|c| c.game_hash == shot.game_hash);
+        if !opens || previous.action().author() != &invite.guest_agent {
+            return invalid("the first shot must follow the guest's board commitment");
+        }
+        return Ok(ValidateCallbackResult::Valid);
+    }
+    // By induction this proves the whole order of play: that answer was only
+    // valid because it answered a shot that itself followed the turn before.
+    let Some(answer) = app_entry::<ShotResult>(&previous) else {
+        return invalid("a shot must follow the answer to the previous shot");
+    };
+    if previous.action().author() != author {
+        return invalid("a shot must follow the shooter's own answer");
+    }
+    let answered = must_get_valid_record(answer.shot_hash)?;
+    match app_entry::<Shot>(&answered) {
+        Some(s) if s.game_hash == shot.game_hash && s.turn.checked_add(1) == Some(shot.turn) => {
+            Ok(ValidateCallbackResult::Valid)
+        }
+        _ => invalid("a shot must follow the answer to the turn before it"),
+    }
 }
 
 pub fn validate_shot_result(result: &ShotResult, author: &AgentPubKey) -> ExternResult<ValidateCallbackResult> {
@@ -173,14 +230,65 @@ pub fn validate_board_reveal(
     validate_player_in_game(&reveal.game_hash, author)
 }
 
-/// Dispatch an app entry to its rule, given the action's author.
-fn validate_entry(entry: &EntryTypes, author: &AgentPubKey) -> ExternResult<ValidateCallbackResult> {
+/// See [`TimeoutClaim`] for what `since` may name.
+pub fn validate_timeout_claim(
+    claim: &TimeoutClaim,
+    author: &AgentPubKey,
+    claimed_at: Timestamp,
+) -> ExternResult<ValidateCallbackResult> {
+    let (host, invite) = match game_for_player(&claim.game_hash, author)? {
+        Ok(game) => game,
+        Err(reason) => return invalid(reason),
+    };
+    let since = must_get_valid_record(claim.since.clone())?;
+    let since_author = since.action().author();
+
+    let limit_secs = if let Some(shot) = app_entry::<Shot>(&since) {
+        if shot.game_hash != claim.game_hash || since_author != author {
+            return invalid("a timeout claim must name the claimant's own shot in this game");
+        }
+        invite.turn_limit_secs
+    } else if let Some(commitment) = app_entry::<BoardCommitment>(&since) {
+        if commitment.game_hash != claim.game_hash || author == &host {
+            return invalid("only the guest may claim that the first turn was never taken");
+        }
+        invite.turn_limit_secs
+    } else if let Some(result) = app_entry::<ShotResult>(&since) {
+        let shot = must_get_valid_record(result.shot_hash)?;
+        let in_game =
+            app_entry::<Shot>(&shot).is_some_and(|s| s.game_hash == claim.game_hash);
+        if !in_game || since_author != author {
+            return invalid("a reveal claim must name the claimant's own answer in this game");
+        }
+        Some(REVEAL_LIMIT_SECS)
+    } else {
+        return invalid("a timeout claim must name a shot, a commitment or a shot result");
+    };
+
+    let Some(limit_secs) = limit_secs else {
+        return invalid("this game has no turn limit");
+    };
+    let elapsed = claimed_at.as_micros().saturating_sub(since.action().timestamp().as_micros());
+    if elapsed < i64::from(limit_secs) * 1_000_000 {
+        return invalid("the time limit has not run out");
+    }
+    Ok(ValidateCallbackResult::Valid)
+}
+
+/// Dispatch an app entry to its rule, given the action's author and time.
+fn validate_entry(
+    entry: &EntryTypes,
+    author: &AgentPubKey,
+    at: Timestamp,
+) -> ExternResult<ValidateCallbackResult> {
     match entry {
         EntryTypes::GameInvite(e) => validate_game_invite(e, author),
         EntryTypes::BoardCommitment(e) => validate_board_commitment(e, author),
         EntryTypes::Shot(e) => validate_shot(e, author),
         EntryTypes::ShotResult(e) => validate_shot_result(e, author),
         EntryTypes::BoardReveal(e) => validate_board_reveal(e, author),
+        EntryTypes::Resignation(e) => validate_player_in_game(&e.game_hash, author),
+        EntryTypes::TimeoutClaim(e) => validate_timeout_claim(e, author, at),
     }
 }
 
@@ -194,7 +302,9 @@ pub fn validate_op(op: Op) -> ExternResult<ValidateCallbackResult> {
     match op.flattened::<EntryTypes, LinkTypes>()? {
         // CreateEntry carries the entry and its Create/Update action.
         FlatOp::CreateEntry(entry_op) => match entry_op {
-            OpEntry::CreateEntry { app_entry, action } => validate_entry(&app_entry, action.author()),
+            OpEntry::CreateEntry { app_entry, action } => {
+                validate_entry(&app_entry, action.author(), action.timestamp())
+            }
             OpEntry::UpdateEntry { .. } => no_updates_or_deletes("game records"),
             _ => Ok(ValidateCallbackResult::Valid),
         },
@@ -204,7 +314,7 @@ pub fn validate_op(op: Op) -> ExternResult<ValidateCallbackResult> {
         // enforced no matter which authority a peer asks.
         FlatOp::CreateRecord(record_op) => match record_op {
             OpRecord::CreateEntry { app_entry, action } => {
-                validate_entry(&app_entry, action.author())
+                validate_entry(&app_entry, action.author(), action.timestamp())
             }
             OpRecord::UpdateEntry { .. } => no_updates_or_deletes("game records"),
             OpRecord::DeleteEntry { .. } => no_updates_or_deletes("game records"),
@@ -307,33 +417,13 @@ fn validate_create_link(
 
         LinkTypes::LobbyReady => unreachable!("handled above"),
 
-        // The game-scoped links are shape-checked only. "This link's target is
-        // an entry that belongs to the game named by its base" is a
-        // collection-membership rule, and it is enforced where the collection
-        // is *read* - `load_shots`, `find_commitment`, `find_reveal`, all
-        // shared by `get_game_state` and `verify_game` - not here.
-        //
-        // Deliberately not here, for two reasons. (1) Cost: `must_get_*` on the
-        // link target points *sideways* - at an entry authored in the same
-        // batch as the link, which each validating authority receives
-        // independently and often after the link, so the link parks on
-        // `UnresolvedDependencies` and re-runs on a later pass. Measured: it
-        // added ~50% to the two-conductor sweettest suite. (Backward-pointing
-        // `must_get_*`, like the GameInvite deref in `validate_player_in_game`,
-        // is free - every validator already holds a record from earlier in the
-        // game.) (2) It buys nothing a reader check does not: a link into the
-        // wrong game's collection is ignored by every honest reader and by the
-        // audit, so the worst it can do is corrupt the local view of whoever
-        // authored the bad link.
-        //
-        // The entry-level rules (`validate_shot`, `validate_shot_result`, ...)
-        // still bind each entry to a real game it may appear in, via
-        // backward-pointing `must_get_valid_record` calls that resolve on the
-        // first try. Those are load-bearing and stay.
-        LinkTypes::GameToCommitment
-        | LinkTypes::GameToShot
-        | LinkTypes::ShotToResult
-        | LinkTypes::GameToReveal => {
+        // Shape only. Checking that the target belongs to the game named by the
+        // base would need a `must_get_*` pointing *sideways*, at an entry from
+        // the same batch as the link, which validators often receive later;
+        // that added ~50% to the two-conductor test suite. It also buys
+        // nothing: the replay ignores records that belong to another game, so a
+        // bad link can only corrupt the view of whoever wrote it.
+        LinkTypes::GameToRecord => {
             if base_address.into_action_hash().is_none() {
                 return invalid("link base must be an action hash");
             }

@@ -7,6 +7,7 @@ const invite = (n: number): PendingInvite => ({
   gameHash: new Uint8Array(39).fill(n),
   host: new Uint8Array(39).fill(100),
   createdAt: n,
+  turnLimitSecs: null,
 });
 
 test('an invite heard by signal and then found on the DHT is one invite', () => {

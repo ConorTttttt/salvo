@@ -37,6 +37,7 @@ import {
 
 const ROLE_NAME = 'battleship';
 const ZOME_NAME = 'battleship';
+const RETRY_FOR_MS = 30_000;
 
 /**
  * Canonical commitment preimage: the five ships sorted by their stable tag,
@@ -120,17 +121,45 @@ export class BattleshipClient {
     });
   }
 
-  private call<T>(fn_name: string, payload: unknown): Promise<T> {
-    return this.client.callZome({
-      role_name: ROLE_NAME,
-      zome_name: ZOME_NAME,
-      fn_name,
-      payload,
-    }) as Promise<T>;
+  /**
+   * Call the zome, waiting out records that are still on their way.
+   *
+   * A move refers to the opponent's last one. If that has not fully arrived,
+   * the conductor writes nothing and says the commit "may be retried".
+   */
+  private async call<T>(fn_name: string, payload: unknown): Promise<T> {
+    const deadline = Date.now() + RETRY_FOR_MS;
+    for (;;) {
+      try {
+        return (await this.client.callZome({
+          role_name: ROLE_NAME,
+          zome_name: ZOME_NAME,
+          fn_name,
+          payload,
+        })) as T;
+      } catch (e) {
+        if (!String(e).includes('may be retried') || Date.now() > deadline) throw e;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    }
   }
 
-  createGameInvite(guest: AgentPubKey): Promise<ActionHash> {
-    return this.call('create_game_invite', guest);
+  /** `turnLimitSecs` is how long each player has per move; null for no limit. */
+  createGameInvite(
+    guest: AgentPubKey,
+    turnLimitSecs: number | null,
+  ): Promise<ActionHash> {
+    return this.call('create_game_invite', { guest, turnLimitSecs });
+  }
+
+  /** Lose a started game, or call off one that has not started. */
+  resignGame(gameHash: ActionHash): Promise<ActionHash> {
+    return this.call('resign_game', gameHash);
+  }
+
+  /** Win a game whose opponent has run out of time. */
+  claimTimeout(gameHash: ActionHash): Promise<ActionHash> {
+    return this.call('claim_timeout', gameHash);
   }
 
   acceptInvite(inviteHash: ActionHash): Promise<ActionHash> {

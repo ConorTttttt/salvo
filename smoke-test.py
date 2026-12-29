@@ -138,7 +138,7 @@ def main():
     print(f"bob   {bob_key}")
 
     print("\n[setup]")
-    game = call("alice", "create_game_invite", bob_key)
+    game = call("alice", "create_game_invite", {"guest": bob_key, "turnLimitSecs": 3600})
     print(f"  game created")
     deadline = time.monotonic() + SYNC_TIMEOUT
     while not (pending := call_synced("bob", "get_pending_invites", None)):
@@ -156,6 +156,8 @@ def main():
     state = wait_state("alice", game, lambda s: s["status"] == "inProgress")
     assert state["status"] == "inProgress", state["status"]
     print(f"  status: {state['status']}")
+
+    assert state["turnLimitSecs"] == 3600 and state["turnDeadline"], state
 
     # Alice knows where Bob's fleet is and sinks all 17 cells. Bob fires into
     # rows B and D, which Alice's fleet never occupies, so all his shots miss.

@@ -4,6 +4,7 @@ members = [
   "dnas/battleship/zomes/integrity/battleship_integrity",
   "dnas/battleship/zomes/coordinator/battleship",
   "tests",
+  "tests/raw_zome",
 ]
 
 [workspace.dependencies]

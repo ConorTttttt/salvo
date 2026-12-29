@@ -15,6 +15,8 @@ shooting starts. That comes from a commit-reveal scheme:
    as a `BoardCommitment`. The layout never leaves their machine.
 2. **Play.** Players alternate. A `Shot` names a coordinate; the defender
    answers with a `ShotResult` saying hit or miss and, for a hit, which ship.
+   Each shot names the move it follows, so every peer rejects one fired out of
+   turn.
    Both are signed entries on
    the author's source chain, so neither can be retracted or rewritten.
 3. **Reveal.** At the end both publish a `BoardReveal` with the fleet and salt.
@@ -28,6 +30,38 @@ deliberately does **not** refuse a fleet that fails to match your own
 commitment: refusing would only push a cheater toward a patched client while
 leaving the honest player with nothing to point at. Publishing it makes the
 cheat a permanent, signed admission.
+
+### Who wins
+
+One pure function, `replay` in the coordinator's `replay.rs`, turns a game's
+signed records into a result. `get_game_state` and `verify_game` both use it, so
+play and audit cannot disagree. A game ends when:
+
+* **a fleet is sunk** - 17 *different* cells hit;
+* **someone resigns** - or, before both boards are sealed, cancels, and nobody wins;
+* **someone runs out of time** - see below;
+* **the winner never reveals** - after 24 hours the loser may claim the game,
+  because an unopened board could be hiding a false "miss";
+* **the records prove a player cheated** - they fired at a cell twice, sealed two
+  boards, gave conflicting answers, or revealed a board that does not match
+  their commitment or their answers. That overrides the result.
+
+### Time limits
+
+The host sets a limit per move, or none, when inviting; the guest sees it before
+accepting. Your clock starts when the opponent's shot is fired, and covers both
+answering it and firing back. On turn 0 it starts when the second board is
+sealed.
+
+Running out of time does not end the game by itself: the opponent has to publish
+a `TimeoutClaim`, which their app does automatically 5 seconds after the
+deadline while that game is open. A move timestamped before the claim defeats
+it, even a late one.
+
+Deadlines use the timestamps the players sign, as there is no neutral clock. A
+modified client can misstate its own clock, limited by the rule that timestamps
+on a source chain never run backwards. Time limits are therefore less
+tamper-proof than the rest of the game.
 
 ### The commitment preimage
 
@@ -64,13 +98,14 @@ validators reading the DHT at different moments could reach different verdicts
 and the network would never converge. So:
 
 * **Integrity zome — shape.** Digest length is 32 bytes; a coordinate matches
-  `[A-J][0-9]`; a fleet is exactly the five standard ships, in bounds and
+  `[A-J][0-9]`; a shot follows the turn before it; a timeout claim is not early; a fleet is exactly the five standard ships, in bounds and
   non-overlapping, with a 32-byte salt; a shot is authored by its shooter; a
   shot result is *not*, and names a ship exactly when it is a hit; game records
   are append-only. A lobby listing is the exception: its author may delete it.
-* **Coordinator zome — history.** Whose turn it is, whether both boards are
-  sealed, whether a shot was already answered, whether a reveal opens its
-  commitment, whether the game is over.
+* **Coordinator zome — history.** Anything that needs several records at once:
+  contradictions, repeated shots, whether a reveal opens its commitment, and who
+  won. Every honest peer replays the same records, so a modified coordinator
+  only fools itself.
 
 ## Build and test
 
@@ -78,27 +113,30 @@ Everything runs inside the holonix shell.
 
 ```sh
 nix develop -c ./build-happ.sh          # zome wasms -> battleship.dna -> battleship.happ
+nix develop -c cargo test -p battleship --lib     # the rules alone, in milliseconds
 nix develop -c cargo test -p battleship_tests -- --test-threads=1
 ```
 
 The tests load the packed `battleship.dna`, so build before testing. They run
-two real conductors; the full-game case plays all 33 turns and takes about 100
-seconds.
+two real conductors; the full-game case plays all 33 turns and takes two to four
+minutes.
 
 ```sh
-cd ui && npm install && npm run typecheck && npm start
+cd ui && npm install && npm run typecheck && npm test && npm run dev
 ```
 
 ## API
 
 | Function | Purpose |
 | --- | --- |
-| `create_game_invite(guest)` | Host proposes a game. Returns the game hash. |
+| `create_game_invite({guest, turnLimitSecs})` | Host proposes a game. Returns the game hash. |
 | `accept_invite(game_hash)` | Guest joins. |
 | `commit_board({gameHash, boardHash})` | Publish the sealed board. |
 | `fire_shot({gameHash, coordinate})` | Call a coordinate on your turn. |
 | `respond_to_shot({shotHash, hit, ship})` | Answer a shot fired at you, naming the ship if hit. |
 | `answer_shot_with_board({shotHash, ships})` | Answer honestly from a local fleet. |
+| `resign_game(game_hash)` | Give up, or cancel a game that has not started. |
+| `claim_timeout(game_hash)` | Win a game whose opponent ran out of time. |
 | `reveal_board({gameHash, ships, salt})` | Open your commitment. |
 | `get_game_state(game_hash)` | Full state, replayed from the DHT. |
 | `get_my_games()` | Games this agent is in. |
@@ -124,9 +162,8 @@ recording:
   Carrying the shooter in the entry makes the check deterministic; the
   coordinator separately verifies the claim against the real `Shot` author,
   where a read is allowed.
-* **Two extra link types.** `GameToCommitment` and `ShotToResult` are needed to
-  find commitments for a game and to pair a shot with its answer. Without them
-  `get_game_state` cannot be assembled.
+* **One link type per game, `GameToRecord`.** Every record of a game hangs off
+  its hash, so the whole game is read with a single link query.
 * **`ShotRecord.hit` is `Option<bool>`.** A shot that has been fired but not yet
   answered is a real state the UI has to draw, and collapsing it to `false`
   would silently report an unanswered shot as a miss.

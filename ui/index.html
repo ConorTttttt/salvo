@@ -119,6 +119,10 @@
             </div>
           </div>
         </div>
+        <div class="field turn-limit-field">
+          <label for="turn-limit">Time limit for games you start</label>
+          <select id="turn-limit" data-testid="turn-limit"></select>
+        </div>
         <div id="my-games" class="stack tight"></div>
       </section>
 
@@ -192,6 +196,8 @@
               <button id="rotate" type="button">Rotate <kbd>R</kbd></button>
               <button id="shuffle" type="button">Shuffle</button>
               <button id="commit" class="primary" type="button">Lock in board</button>
+              <button id="cancel-game" class="ghost" type="button" data-testid="cancel-game">Cancel game</button>
+              <button id="leave-setup" class="ghost" type="button">Back to lobby</button>
             </div>
             <div class="setup-hint-line" id="setup-hint"></div>
           </div>
@@ -204,9 +210,13 @@
           <div class="play-title-group">
             <h2 id="play-title">Combat Sector</h2>
             <div id="opponent-line" class="opponent-inline"></div>
+            <span id="turn-clock" class="turn-clock hidden" role="timer" data-testid="turn-clock"></span>
           </div>
           <div class="play-actions">
             <button id="reveal" class="primary hidden" type="button">Reveal my board</button>
+            <button id="claim" class="primary hidden" type="button">Claim win</button>
+            <button id="resign" class="ghost hidden" type="button" data-testid="resign">Resign</button>
+            <button id="leave-play" class="ghost hidden" type="button">Back to lobby</button>
             <button id="verify" class="secondary hidden" type="button">Audit details</button>
           </div>
         </div>

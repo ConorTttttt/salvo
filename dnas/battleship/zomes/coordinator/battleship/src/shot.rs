@@ -1,13 +1,14 @@
 //! Firing and answering shots.
 //!
-//! Turn order is enforced here rather than in validation. Deciding whose turn
-//! it is means counting the shots already published for the game, which is a
-//! DHT read, and validation must be a pure function of the op it is given.
+//! These refuse a bad move with a readable message before anything is written.
+//! They are a courtesy to honest clients: turn order is enforced by validation,
+//! and everything else by the replay.
 
 use battleship_integrity::*;
 use hdk::prelude::*;
 
 use crate::game::*;
+use crate::replay::replay;
 use crate::signals::{notify, notify_self, BattleshipSignal};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -29,7 +30,8 @@ pub struct RespondToShotInput {
 /// Call a coordinate on the opponent's board.
 ///
 /// Refuses unless it is genuinely your turn: both boards sealed, no winner
-/// yet, every previous shot answered, and the turn parity pointing at you.
+/// yet, every previous shot answered, the turn parity pointing at you, and a
+/// cell you have not fired at before.
 #[hdk_extern]
 pub fn fire_shot(input: FireShotInput) -> ExternResult<ActionHash> {
     let me = my_pub_key()?;
@@ -46,39 +48,44 @@ pub fn fire_shot(input: FireShotInput) -> ExternResult<ActionHash> {
         )));
     }
 
-    let state = get_game_state(input.game_hash.clone())?;
+    let facts = load_facts(&input.game_hash, &players)?;
+    let replay = replay(&facts);
 
-    if state.winner.is_some() {
+    if replay.ending.is_some() {
         return Err(err("this game is already over"));
     }
-    if !state.host_committed || !state.guest_committed {
+    let (Some(_), Some(guest_commitment)) = (&replay.host.commitment, &replay.guest.commitment)
+    else {
         return Err(err(
             "both players must commit a board before any shot is fired",
         ));
-    }
+    };
 
     // Turn numbers run 0, 1, 2, ... across both players, so the next turn is
     // simply the number of shots so far.
-    let turn = state.next_turn;
-    let expected = shooter_for_turn(&players, turn);
-    if expected != me {
+    let turn = replay.moves.len() as u32;
+    if facts.shooter_for_turn(turn) != me {
         return Err(err(format!(
             "it is not your turn: turn {turn} belongs to the other player"
         )));
     }
 
-    // Every earlier shot must have been answered. Without this a player could
-    // race ahead and leave gaps in the history the replay depends on.
-    let unanswered = state
-        .host_shots
+    // The move this shot follows. It names our answer to the last shot, so
+    // there is nothing to follow until that has been given.
+    let previous = match replay.moves.last() {
+        None => guest_commitment.hash.clone(),
+        Some(last) => match &last.answer {
+            Some(answer) => answer.hash.clone(),
+            None => return Err(err("the previous shot has not been answered yet")),
+        },
+    };
+
+    if replay
+        .moves
         .iter()
-        .chain(state.guest_shots.iter())
-        .filter(|r| r.hit.is_none())
-        .count();
-    if unanswered > 0 {
-        return Err(err(
-            "the previous shot has not been answered yet".to_string(),
-        ));
+        .any(|m| m.shot.author == me && m.shot.entry.coordinate == input.coordinate)
+    {
+        return Err(err(format!("you have already fired at {}", input.coordinate)));
     }
 
     let shot_hash = create_entry(EntryTypes::Shot(Shot {
@@ -86,16 +93,10 @@ pub fn fire_shot(input: FireShotInput) -> ExternResult<ActionHash> {
         turn,
         coordinate: input.coordinate.clone(),
         shooter: me,
+        previous,
     }))?;
 
-    // Tag the link with the turn as 4 big-endian bytes: sortable as raw bytes
-    // and usable as a tag prefix filter.
-    create_link(
-        input.game_hash.clone(),
-        shot_hash.clone(),
-        LinkTypes::GameToShot,
-        LinkTag::new(turn.to_be_bytes().to_vec()),
-    )?;
+    link_to_game(&input.game_hash, &shot_hash)?;
 
     notify(
         &opponent,
@@ -135,12 +136,17 @@ pub fn respond_to_shot(input: RespondToShotInput) -> ExternResult<ActionHash> {
         return Err(err("only the player being shot at may answer a shot"));
     }
 
-    // One answer per shot. A second one would make the history ambiguous.
-    for result_hash in link_targets(links_from(&input.shot_hash, LinkTypes::ShotToResult)?) {
-        let record = must_get_record(&result_hash, "shot result")?;
-        if record.action().author() == &me {
-            return Err(err("you have already answered this shot"));
-        }
+    let replayed = replay(&load_facts(&shot.game_hash, &players)?);
+    // One answer per shot. A second, different one would forfeit the game.
+    if replayed
+        .moves
+        .iter()
+        .any(|m| m.shot.hash == input.shot_hash && m.answer.is_some())
+    {
+        return Err(err("you have already answered this shot"));
+    }
+    if replayed.ending.is_some() {
+        return Err(err("this game is already over"));
     }
 
     let result_hash = create_entry(EntryTypes::ShotResult(ShotResult {
@@ -150,12 +156,7 @@ pub fn respond_to_shot(input: RespondToShotInput) -> ExternResult<ActionHash> {
         shooter: shooter.clone(),
     }))?;
 
-    create_link(
-        input.shot_hash.clone(),
-        result_hash.clone(),
-        LinkTypes::ShotToResult,
-        (),
-    )?;
+    link_to_game(&shot.game_hash, &result_hash)?;
 
     notify(
         &shooter,
@@ -170,10 +171,9 @@ pub fn respond_to_shot(input: RespondToShotInput) -> ExternResult<ActionHash> {
     // This answer may have been the seventeenth hit. Re-read the game so both
     // sides learn the game is over from the same source.
     let state = get_game_state(shot.game_hash.clone())?;
-    if let Some(winner) = state.winner {
+    if state.ended_by.is_some() {
         let over = BattleshipSignal::GameOver {
             game_hash: shot.game_hash,
-            winner,
         };
         notify(&shooter, over.clone());
         notify_self(over);

@@ -1,0 +1,20 @@
+# The real DNA plus tests/raw_zome. Coordinators are not part of the DNA hash,
+# so this is the same network the app runs on, as a cheater would join it.
+manifest_version: "0"
+name: battleship
+integrity:
+  network_seed: ~
+  properties: ~
+  zomes:
+    - name: battleship_integrity
+      path: ../../target/wasm32-unknown-unknown/release/battleship_integrity.wasm
+coordinator:
+  zomes:
+    - name: battleship
+      path: ../../target/wasm32-unknown-unknown/release/battleship.wasm
+      dependencies:
+        - name: battleship_integrity
+    - name: raw
+      path: ../../target/wasm32-unknown-unknown/release/raw_zome.wasm
+      dependencies:
+        - name: battleship_integrity

@@ -17,6 +17,15 @@ pub const SALT_LEN: usize = 32;
 /// Length of a SHA-256 digest, in bytes.
 pub const BOARD_HASH_LEN: usize = 32;
 
+/// Shortest and longest turn limit a game may be created with, in seconds.
+pub const MIN_TURN_LIMIT_SECS: u32 = 10;
+pub const MAX_TURN_LIMIT_SECS: u32 = 7 * 24 * 60 * 60;
+
+/// How long the winner has to reveal their board before the loser may claim
+/// the game. Independent of the turn limit, so that closing the app right after
+/// the winning shot does not cost anyone a quick game.
+pub const REVEAL_LIMIT_SECS: u32 = 24 * 60 * 60;
+
 /// The five ships every player must place, in canonical order.
 pub const FLEET: [ShipType; 5] = [
     ShipType::Carrier,
@@ -248,6 +257,8 @@ pub fn ship_at(ships: &[ShipPlacement], row: u8, col: u8) -> Option<ShipType> {
 pub struct GameInvite {
     pub guest_agent: AgentPubKey,
     pub grid_size: u8,
+    /// Seconds each player has to make their move, or `None` for no limit.
+    pub turn_limit_secs: Option<u32>,
 }
 
 /// A player's sealed board: `SHA-256(canonical fleet encoding || salt)`.
@@ -271,6 +282,10 @@ pub struct Shot {
     pub turn: u32,
     pub coordinate: String,
     pub shooter: AgentPubKey,
+    /// The move this one follows, which is what makes turn order checkable by
+    /// validation: the guest's [`BoardCommitment`] on turn 0, and after that
+    /// the shooter's own [`ShotResult`] for the shot fired on the turn before.
+    pub previous: ActionHash,
 }
 
 /// The defending player's answer to a shot, signed by them by virtue of being
@@ -303,6 +318,32 @@ pub struct BoardReveal {
     pub salt: Vec<u8>,
 }
 
+/// A player giving up the game.
+#[hdk_entry_helper]
+#[derive(Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Resignation {
+    pub game_hash: ActionHash,
+}
+
+/// A player claiming the game because the other one ran out of time.
+///
+/// `since` is the record that started the opponent's clock:
+/// * the claimant's own [`Shot`], if the opponent has not moved since;
+/// * the later [`BoardCommitment`], if the host never took the first turn;
+/// * the claimant's own [`ShotResult`] conceding the last hit, if the winner
+///   never revealed their board.
+///
+/// Validation checks that enough time passed. Whether the opponent really had
+/// not moved needs the whole game, so the replay in the coordinator decides it.
+#[hdk_entry_helper]
+#[derive(Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeoutClaim {
+    pub game_hash: ActionHash,
+    pub since: ActionHash,
+}
+
 #[hdk_entry_types]
 #[unit_enum(UnitEntryTypes)]
 pub enum EntryTypes {
@@ -311,4 +352,6 @@ pub enum EntryTypes {
     Shot(Shot),
     ShotResult(ShotResult),
     BoardReveal(BoardReveal),
+    Resignation(Resignation),
+    TimeoutClaim(TimeoutClaim),
 }
