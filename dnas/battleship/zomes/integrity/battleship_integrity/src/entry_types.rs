@@ -227,12 +227,12 @@ pub fn format_coordinate(row: u8, col: u8) -> String {
     format!("{}{}", (b'A' + row) as char, col)
 }
 
-/// Does a shot at this coordinate land on any ship in the fleet?
-pub fn is_hit(ships: &[ShipPlacement], row: u8, col: u8) -> bool {
+/// The ship a shot at this coordinate lands on, or `None` for a miss.
+pub fn ship_at(ships: &[ShipPlacement], row: u8, col: u8) -> Option<ShipType> {
     ships
         .iter()
-        .filter_map(|s| s.cells())
-        .any(|cells| cells.contains(&(row, col)))
+        .find(|s| s.cells().is_some_and(|cells| cells.contains(&(row, col))))
+        .map(|s| s.ship_type)
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +287,9 @@ pub struct Shot {
 pub struct ShotResult {
     pub shot_hash: ActionHash,
     pub hit: bool,
+    /// Which ship was hit; `None` exactly when the shot missed. A false name
+    /// is caught by the end-of-game audit, like a false hit or miss.
+    pub ship: Option<ShipType>,
     pub shooter: AgentPubKey,
 }
 

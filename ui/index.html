@@ -4,9 +4,24 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Battleship</title>
+    <meta
+      name="description"
+      content="Two-player commit-reveal Battleship game built for Holochain with cryptographic board verification."
+    />
+    <meta property="og:title" content="Battleship" />
+    <meta
+      property="og:description"
+      content="Two-player commit-reveal Battleship game built for Holochain with cryptographic board verification."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
     <script>
-      // Apply the theme before first paint (design brief §2.3) so there is no
-      // flash of the wrong palette. Must match `src/theme.ts` exactly.
+      // Apply the theme before first paint so there is no flash of the wrong palette.
+      // Must match `src/theme.ts` exactly.
       try {
         var t = localStorage.getItem("battleship:theme");
         if (t !== "light" && t !== "dark") {
@@ -21,127 +36,322 @@
   <body>
     <header class="app-header">
       <div class="zone left">
-        <span class="dot" id="live-dot"></span>
-        <strong>Battleship</strong>
-        <span id="role-pills" class="row wrap"></span>
+        <span class="brand-lockup">
+          <svg
+            class="brand-mark"
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="9.25" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="12" cy="12" r="4.5" stroke="currentColor" stroke-width="1.2" opacity="0.55" />
+            <path d="M12 2.5V6M12 18V21.5M2.5 12H6M18 12H21.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            <circle cx="12" cy="12" r="1.75" fill="currentColor" />
+          </svg>
+          <strong class="brand-title">Battleship</strong>
+        </span>
+        <span class="header-sep" aria-hidden="true">/</span>
+        <span id="role-pills" class="role-meta"></span>
       </div>
       <div class="zone right">
-        <span class="peer" id="peer"><span class="dot"></span><span id="peer-text">connecting…</span></span>
-        <button class="ghost tiny" id="theme-toggle" title="Toggle theme" aria-label="Toggle theme">☾</button>
+        <span class="peer" id="peer" title="Holochain peer transport status">
+          <span class="dot" id="live-dot"></span>
+          <span id="peer-text">connecting…</span>
+        </span>
+        <button
+          class="ghost tiny icon-btn"
+          id="sound-toggle"
+          type="button"
+          title="Mute sound effects"
+          aria-label="Mute sound effects"
+          aria-pressed="false"
+          data-testid="sound-toggle"
+        ></button>
+        <button
+          class="ghost tiny icon-btn"
+          id="theme-toggle"
+          type="button"
+          title="Toggle light or dark theme"
+          aria-label="Toggle theme"
+        >
+          ☾
+        </button>
         <span id="self-badge"></span>
       </div>
     </header>
 
     <main class="workspace">
+      <!-- Open invites and rematch requests: shown on every screen until answered -->
+      <section id="notices" class="notices hidden" role="status" aria-label="Game invites" data-testid="notices"></section>
+
       <!-- 1. Lobby -->
-      <section class="panel" id="lobby">
-        <div class="empty-hero" id="lobby-hero">
-          <strong>No game yet</strong>
-          <span class="muted">Invite an opponent by their agent key, or paste a game hash you were sent.</span>
+      <section class="panel lobby-panel" id="lobby">
+        <div class="lobby-header">
+          <div>
+            <h2>Naval Command Lobby</h2>
+            <p class="muted small">
+              Invite a peer by their Holochain agent key, or paste a game hash to join an active match.
+            </p>
+          </div>
         </div>
-        <div class="stack" style="margin-top:1rem">
+        <div class="empty-hero" id="lobby-hero">
+          <strong>No active deployments</strong>
+          <span class="muted">
+            Start a new commit-reveal match below. Ship coordinates never leave your device until reveal.
+          </span>
+        </div>
+        <div class="lobby-forms">
           <div class="field">
-            <span>Opponent agent key</span>
+            <label for="guest-key">Opponent agent key</label>
             <div class="row">
               <input id="guest-key" class="grow mono" placeholder="uhCAk…" />
               <span id="guest-preview" class="identicon-slot" aria-hidden="true"></span>
-              <button id="invite" class="primary">Invite</button>
+              <button id="invite" class="primary" type="button">Invite</button>
             </div>
           </div>
           <div class="field">
-            <span>Game hash to join</span>
+            <label for="invite-hash">Game hash to join</label>
             <div class="row">
               <input id="invite-hash" class="grow mono" placeholder="uhCkk…" />
-              <button id="join" class="secondary">Join game</button>
+              <button id="join" class="secondary" type="button">Join game</button>
             </div>
           </div>
-          <div id="my-games" class="stack tight"></div>
         </div>
+        <div id="my-games" class="stack tight"></div>
       </section>
 
-      <!-- Friends (local, this device) -->
-      <section class="panel" id="friends-panel">
-        <div class="row between">
-          <h4 class="muted">Friends</h4>
-          <span class="faint small">saved on this device</span>
+      <!-- Players advertising that they want a game -->
+      <section class="panel" id="ready-panel">
+        <div class="panel-head">
+          <h3>Ready to play</h3>
+          <button id="ready-toggle" class="secondary" type="button" disabled aria-pressed="false" data-testid="ready-toggle">
+            I'm ready to play
+          </button>
         </div>
-        <div id="friends-list" class="row wrap" style="margin:.6rem 0"></div>
-        <div class="field">
-          <span>Add a friend by agent key</span>
-          <div class="row">
-            <input id="friend-key" class="grow mono" placeholder="uhCAk…" />
-            <input id="friend-name" placeholder="name" style="min-width:8rem" />
-            <button id="friend-add">Add</button>
+        <div id="ready-list" class="friends-grid" data-testid="ready-list"></div>
+        <p id="ready-note" class="faint small ready-note"></p>
+      </section>
+
+      <div class="lobby-split" id="lobby-split">
+        <!-- Friends (local, this device) -->
+        <section class="panel" id="friends-panel">
+          <div class="panel-head">
+            <h3>Friends</h3>
+            <span class="faint small">Saved on this device</span>
           </div>
-        </div>
-      </section>
+          <div id="friends-list" class="friends-grid"></div>
+          <div class="field" style="margin-top:0.85rem">
+            <label for="friend-key">Add a friend by agent key</label>
+            <div class="row">
+              <input id="friend-key" class="grow mono" placeholder="uhCAk…" />
+              <input id="friend-name" placeholder="Callsign" style="max-width:9.5rem" />
+              <button id="friend-add" type="button">Add</button>
+            </div>
+          </div>
+        </section>
 
-      <!-- Game history -->
-      <section class="panel" id="history-panel">
-        <h4 class="muted">Game history</h4>
-        <div id="history-list" class="stack tight" style="margin-top:.6rem"></div>
-      </section>
+        <!-- Game history -->
+        <section class="panel" id="history-panel">
+          <div class="panel-head">
+            <h3>Game history</h3>
+            <span class="faint small">Source chain record</span>
+          </div>
+          <div id="history-list" class="stack tight"></div>
+        </section>
+      </div>
 
       <!-- 2. Setup -->
       <section class="panel hidden" id="setup">
-        <div class="row between">
-          <h3>Position your fleet</h3>
-          <span id="setup-status"></span>
+        <div class="setup-top">
+          <div>
+            <h2>Position your fleet</h2>
+            <p class="muted small">
+              Click a vessel to pick it up, move across the chart, and click to drop. Press <kbd>R</kbd> or right-click to rotate.
+            </p>
+          </div>
+          <div id="setup-status" class="row wrap"></div>
         </div>
-        <p class="muted small" style="margin:.4rem 0 1rem">
-          Click a ship to pick it up, move the pointer, click to drop.
-          <kbd>R</kbd> or right-click rotates. Only the SHA-256 of the final
-          layout is published — the layout stays in this tab until the game ends.
-        </p>
-        <div class="board-frame">
-          <canvas id="setup-board"></canvas>
-        </div>
-        <div class="row wrap" style="margin-top:1rem">
-          <button id="rotate">Rotate <kbd>R</kbd></button>
-          <button id="shuffle">Shuffle</button>
-          <button id="commit" class="primary">Lock in board</button>
-          <span class="muted small" id="setup-hint"></span>
+        <div class="setup-grid">
+          <div class="board-card primary setup-board-card">
+            <div class="board-card-head">
+              <h4>Deployment Grid</h4>
+              <span class="board-meta">10×10 Sector</span>
+            </div>
+            <div class="board-frame">
+              <canvas id="setup-board" data-testid="setup-board"></canvas>
+            </div>
+          </div>
+          <div class="setup-controls-card">
+            <h4>Fleet Orders</h4>
+            <p class="muted small">
+              Only the SHA-256 commitment hash of your layout is published to the DHT. Your coordinates stay private in this browser until post-game reveal.
+            </p>
+            <div class="setup-actions">
+              <button id="rotate" type="button">Rotate <kbd>R</kbd></button>
+              <button id="shuffle" type="button">Shuffle</button>
+              <button id="commit" class="primary" type="button">Lock in board</button>
+            </div>
+            <div class="setup-hint-line" id="setup-hint"></div>
+          </div>
         </div>
       </section>
 
       <!-- 3–5. Play -->
-      <section class="panel hidden" id="play">
-        <h3 id="play-title">Play</h3>
-        <div id="opponent-line" class="row small muted" style="margin:.35rem 0 1rem"></div>
-        <div class="boards">
-          <div class="board primary">
-            <h4>Target grid</h4>
-            <div id="target-hint" class="grid-banner"></div>
-            <div class="board-frame" id="target-frame"><canvas id="target-board"></canvas></div>
-            <div class="legend small">
-              <span><i class="mk hit"></i> hit</span>
-              <span><i class="mk miss"></i> miss</span>
-              <span><i class="mk pending"></i> awaiting answer</span>
-            </div>
+      <section class="play-shell hidden" id="play">
+        <div class="play-meta-bar">
+          <div class="play-title-group">
+            <h2 id="play-title">Combat Sector</h2>
+            <div id="opponent-line" class="opponent-inline"></div>
           </div>
-          <div class="board secondary">
-            <h4 class="muted">Your fleet <span class="muted">— incoming fire</span></h4>
-            <div class="board-frame"><canvas id="my-board"></canvas></div>
-            <div id="fleet-status" class="small muted"></div>
+          <div class="play-actions">
+            <button id="reveal" class="primary hidden" type="button">Reveal my board</button>
+            <button id="verify" class="secondary hidden" type="button">Audit details</button>
           </div>
         </div>
-        <div class="row wrap" style="margin-top:1rem">
-          <button id="reveal" class="primary hidden">Reveal my board</button>
-          <button id="verify" class="secondary hidden">Verify game</button>
-          <button id="new-game" class="ghost hidden">← New game</button>
+
+        <!-- Prominent Centered Turn Status Bar above both boards -->
+        <div
+          id="target-hint"
+          class="turn-banner"
+          role="status"
+          aria-live="polite"
+          data-testid="turn-banner"
+        ></div>
+
+        <!-- Post-Game Reveal, Anti-Cheat Verification & Rematch Panel -->
+        <div
+          id="postgame-summary"
+          class="postgame-summary hidden"
+          data-testid="postgame-summary"
+        >
+          <div class="postgame-top">
+            <div
+              id="verify-badge"
+              class="verify-badge"
+              data-testid="verify-badge"
+            ></div>
+            <div class="postgame-actions">
+              <button
+                id="rematch"
+                class="primary hidden"
+                type="button"
+                data-testid="rematch-btn"
+              >
+                Rematch
+              </button>
+              <button
+                id="new-game"
+                class="secondary hidden"
+                type="button"
+                data-testid="back-to-lobby-btn"
+              >
+                Back to Lobby
+              </button>
+            </div>
+          </div>
+          <div
+            id="match-stats"
+            class="match-stats"
+            data-testid="match-stats"
+          ></div>
+        </div>
+
+        <!-- Balanced Two-Board Tactical Deck -->
+        <div class="boards" id="boards">
+          <div class="board-card primary">
+            <div class="board-card-head">
+              <h4 id="target-card-title">Target Grid</h4>
+              <div class="board-meta" id="target-meta" data-testid="target-meta"></div>
+            </div>
+            <div class="board-stage">
+              <div class="board-frame" id="target-frame">
+                <canvas
+                  id="target-board"
+                  data-testid="target-board"
+                  tabindex="0"
+                  role="grid"
+                  aria-label="Target grid"
+                ></canvas>
+              </div>
+            </div>
+            <!-- Compact Single-Row Enemy Fleet Tracker -->
+            <div
+              id="enemy-fleet-tracker"
+              class="enemy-tracker"
+              aria-label="Enemy fleet status"
+              data-testid="enemy-fleet-tracker"
+            ></div>
+            <div class="legend" aria-label="Grid marker legend">
+              <span>
+                <svg class="legend-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                  <circle cx="8" cy="8" r="6" fill="var(--danger)" />
+                  <path d="M5.6 5.6L10.4 10.4M10.4 5.6L5.6 10.4" stroke="#fff5f5" stroke-width="1.65" stroke-linecap="round" />
+                </svg>
+                Hit
+              </span>
+              <span>
+                <svg class="legend-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                  <circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.5" />
+                  <circle cx="8" cy="8" r="1.75" fill="currentColor" />
+                </svg>
+                Miss
+              </span>
+              <span>
+                <svg class="legend-glyph legend-glyph-pending" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                  <circle class="mk-pulse-ring" cx="8" cy="8" r="5.6" fill="none" stroke="var(--warn)" stroke-width="1.5" />
+                  <circle cx="8" cy="8" r="2.5" fill="var(--warn)" />
+                </svg>
+                Awaiting answer
+              </span>
+            </div>
+            <div id="target-kbd-hint" class="kbd-hint" aria-hidden="true"></div>
+            <span id="target-sr-status" class="sr-only" aria-live="polite"></span>
+          </div>
+
+          <div class="board-card secondary">
+            <div class="board-card-head">
+              <h4>Your Fleet</h4>
+              <div class="board-meta" id="fleet-meta" data-testid="fleet-meta"></div>
+            </div>
+            <div class="board-stage">
+              <div class="board-frame" id="fleet-frame">
+                <canvas id="my-board" data-testid="my-board"></canvas>
+              </div>
+            </div>
+            <!-- Visual Ship Status Roster -->
+            <div
+              id="fleet-status"
+              class="fleet-roster"
+              aria-label="Your fleet vessel status"
+              data-testid="fleet-roster"
+            ></div>
+          </div>
         </div>
       </section>
 
       <!-- Verification report -->
       <section class="panel hidden" id="verification"></section>
 
-      <!-- Activity -->
-      <section class="panel" id="activity">
-        <button class="row between activity-head" id="activity-toggle" aria-expanded="true">
-          <strong class="muted">Activity</strong>
-          <span class="faint" id="activity-caret">▾</span>
+      <!-- Tactical Combat Log Drawer -->
+      <section class="panel activity-drawer" id="activity">
+        <button
+          class="activity-head"
+          id="activity-toggle"
+          type="button"
+          aria-expanded="true"
+          aria-controls="log"
+        >
+          <span class="activity-title-group">
+            <span class="activity-title">Combat Log</span>
+            <span class="activity-count" id="log-count"></span>
+          </span>
+          <span class="activity-toggle-hint">
+            <span id="activity-caret" aria-hidden="true">▾</span>
+          </span>
         </button>
-        <div id="log" class="stack tight" style="margin-top:.5rem"></div>
+        <div id="log" class="combat-log" role="log" aria-live="polite"></div>
       </section>
     </main>
 

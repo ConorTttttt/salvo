@@ -8,6 +8,7 @@
 use battleship_integrity::*;
 use hdk::prelude::*;
 
+use crate::lobby::withdraw_ready;
 use crate::signals::{notify, BattleshipSignal};
 
 // ---------------------------------------------------------------------------
@@ -35,6 +36,8 @@ pub struct ShotRecord {
     pub coordinate: String,
     /// `None` while the defender has not answered yet.
     pub hit: Option<bool>,
+    /// The ship the defender says was hit; `None` for a miss or no answer.
+    pub ship: Option<ShipType>,
     pub shot_hash: ActionHash,
 }
 
@@ -176,10 +179,12 @@ pub fn create_game_invite(guest: AgentPubKey) -> ExternResult<ActionHash> {
 
     // File the game under the host's key so it shows up in `get_my_games`.
     create_link(me.clone(), game_hash.clone(), LinkTypes::AgentToGame, ())?;
+    // And under the guest's, so `get_pending_invites` finds it even if they
+    // are offline now.
+    create_link(guest.clone(), game_hash.clone(), LinkTypes::InviteToAgent, ())?;
+    withdraw_ready()?;
 
-    // Nudge the guest's UI. Fire-and-forget: if they are offline they will
-    // still find the invite once they open the game hash, and the host can
-    // always re-send by inviting again.
+    // Nudge the guest's UI. Fire-and-forget: the link above is the record.
     notify(
         &guest,
         BattleshipSignal::Invited {
@@ -205,7 +210,9 @@ pub fn accept_invite(invite_hash: ActionHash) -> ExternResult<ActionHash> {
         return Err(err("this invite was addressed to a different agent"));
     }
 
-    create_link(me, invite_hash, LinkTypes::AgentToGame, ())
+    let link = create_link(me, invite_hash, LinkTypes::AgentToGame, ())?;
+    withdraw_ready()?;
+    Ok(link)
 }
 
 /// Seal your board: publish `SHA-256(canonical fleet encoding || salt)`.
@@ -329,11 +336,13 @@ pub fn load_shots(
             &players.host
         };
         let mut hit = None;
+        let mut ship = None;
         for result_hash in link_targets(links_from(&shot_hash, LinkTypes::ShotToResult)?) {
             let result_record = must_get_record(&result_hash, "shot result")?;
             let result: ShotResult = entry_from_record(&result_record, "ShotResult")?;
             if result_record.action().author() == defender && result.shot_hash == shot_hash {
                 hit = Some(result.hit);
+                ship = result.ship;
                 break;
             }
         }
@@ -342,6 +351,7 @@ pub fn load_shots(
             turn: shot.turn,
             coordinate: shot.coordinate.clone(),
             hit,
+            ship,
             shot_hash,
         };
         shots.push((shot, record));

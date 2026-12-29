@@ -22,6 +22,8 @@ pub struct FireShotInput {
 pub struct RespondToShotInput {
     pub shot_hash: ActionHash,
     pub hit: bool,
+    /// Which ship was hit. Required for a hit, absent for a miss.
+    pub ship: Option<ShipType>,
 }
 
 /// Call a coordinate on the opponent's board.
@@ -116,6 +118,9 @@ pub fn fire_shot(input: FireShotInput) -> ExternResult<ActionHash> {
 #[hdk_extern]
 pub fn respond_to_shot(input: RespondToShotInput) -> ExternResult<ActionHash> {
     let me = my_pub_key()?;
+    if input.hit != input.ship.is_some() {
+        return Err(err("name the ship for a hit, and no ship for a miss"));
+    }
 
     let shot_record = must_get_record(&input.shot_hash, "shot")?;
     let shot: Shot = entry_from_record(&shot_record, "Shot")?;
@@ -141,6 +146,7 @@ pub fn respond_to_shot(input: RespondToShotInput) -> ExternResult<ActionHash> {
     let result_hash = create_entry(EntryTypes::ShotResult(ShotResult {
         shot_hash: input.shot_hash.clone(),
         hit: input.hit,
+        ship: input.ship,
         shooter: shooter.clone(),
     }))?;
 
@@ -157,6 +163,7 @@ pub fn respond_to_shot(input: RespondToShotInput) -> ExternResult<ActionHash> {
             game_hash: shot.game_hash.clone(),
             shot_hash: input.shot_hash,
             hit: input.hit,
+            ship: input.ship,
         },
     );
 
@@ -178,7 +185,7 @@ pub fn respond_to_shot(input: RespondToShotInput) -> ExternResult<ActionHash> {
 /// Answer a shot honestly against a board you hold locally.
 ///
 /// Convenience for a client that keeps its own fleet in memory: works out
-/// hit-or-miss from the coordinate and calls `respond_to_shot`. The board
+/// what was hit, if anything, from the coordinate and calls `respond_to_shot`. The board
 /// never leaves the caller.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -195,8 +202,10 @@ pub fn answer_shot_with_board(input: AnswerShotInput) -> ExternResult<ActionHash
     let (row, col) = parse_coordinate(&shot.coordinate)
         .ok_or_else(|| err(format!("shot has an invalid coordinate {:?}", shot.coordinate)))?;
 
+    let ship = ship_at(&input.ships, row, col);
     respond_to_shot(RespondToShotInput {
         shot_hash: input.shot_hash,
-        hit: is_hit(&input.ships, row, col),
+        hit: ship.is_some(),
+        ship,
     })
 }

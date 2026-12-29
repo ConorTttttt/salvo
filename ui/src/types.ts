@@ -64,6 +64,8 @@ export interface ShotRecord {
   coordinate: string;
   /** null until the defender has answered. */
   hit: boolean | null;
+  /** Which ship the defender says was hit; null for a miss or no answer. */
+  ship: ShipType | null;
   shotHash: ActionHash;
 }
 
@@ -109,6 +111,21 @@ export interface GameVerification {
   verified: boolean;
 }
 
+/** An invite addressed to this agent that they have not accepted. */
+export interface PendingInvite {
+  gameHash: ActionHash;
+  host: AgentPubKey;
+  /** Microseconds since the epoch. */
+  createdAt: number;
+}
+
+/** Someone advertising in the lobby that they want a game. */
+export interface ReadyPlayer {
+  agent: AgentPubKey;
+  /** Microseconds since the epoch. */
+  since: number;
+}
+
 export type BattleshipSignal =
   | { type: 'invited'; gameHash: ActionHash; host: AgentPubKey }
   | {
@@ -122,6 +139,7 @@ export type BattleshipSignal =
       gameHash: ActionHash;
       shotHash: ActionHash;
       hit: boolean;
+      ship: ShipType | null;
     }
   | { type: 'gameOver'; gameHash: ActionHash; winner: AgentPubKey }
   | { type: 'boardRevealed'; gameHash: ActionHash; revealer: AgentPubKey };

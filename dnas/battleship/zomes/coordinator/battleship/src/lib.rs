@@ -6,11 +6,13 @@
 //! decided from a single op.
 
 pub mod game;
+pub mod lobby;
 pub mod reveal;
 pub mod shot;
 pub mod signals;
 
 pub use game::*;
+pub use lobby::*;
 pub use reveal::*;
 pub use shot::*;
 pub use signals::*;
@@ -28,11 +30,11 @@ pub fn init() -> ExternResult<InitCallbackResult> {
     let mut functions = HashSet::new();
     functions.insert((zome_info()?.name, "recv_remote_signal".into()));
 
-    create_cap_grant(CapGrantEntry {
-        tag: "unrestricted-remote-signals".into(),
-        access: CapAccess::Unrestricted,
-        functions: GrantedFunctions::Listed(functions),
-    })?;
+    create_cap_grant(CapGrantEntry::new_zome_call_grant(
+        "unrestricted-remote-signals".into(),
+        GrantConstraint::Unrestricted,
+        GrantedFunctions::Listed(functions),
+    ))?;
 
     Ok(InitCallbackResult::Pass)
 }

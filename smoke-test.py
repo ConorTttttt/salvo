@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 HC = os.environ.get("HC_BIN", "hc")
 APP_ID = "battleship"
@@ -29,7 +30,7 @@ FLEET_SIZES = {"carrier": 5, "battleship": 4, "cruiser": 3, "submarine": 3, "des
 def call(who, fn, payload):
     """Make a zome call and return the decoded JSON result."""
     proc = subprocess.run(
-        [HC, "sandbox", "zome-call", "--piped", "-r", str(PORTS[who]),
+        [HC, "client", "zome-call", "--piped", "--port", str(PORTS[who]),
          APP_ID, DNA, ZOME, fn, json.dumps(payload)],
         input="\n", capture_output=True, text=True,
     )
@@ -49,6 +50,38 @@ def try_call(who, fn, payload):
         return call(who, fn, payload)
     except Exception:
         return None
+
+
+# How long to wait for one player's writes to reach the other's conductor.
+SYNC_TIMEOUT = 30
+
+
+def call_synced(who, fn, payload):
+    """`call`, retried until the opponent's latest writes have arrived.
+
+    The zome refuses a move whose prerequisites it cannot see yet, before
+    writing anything, so retrying a refusal is safe. The last error is raised
+    if it never succeeds.
+    """
+    deadline = time.monotonic() + SYNC_TIMEOUT
+    while True:
+        try:
+            return call(who, fn, payload)
+        except RuntimeError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.2)
+
+
+def wait_state(who, game, ready):
+    """Poll `get_game_state` until `ready(state)`, or return the last state
+    after the timeout so the caller's assertion reports what was wrong."""
+    deadline = time.monotonic() + SYNC_TIMEOUT
+    while True:
+        state = call_synced(who, "get_game_state", game)
+        if ready(state) or time.monotonic() > deadline:
+            return state
+        time.sleep(0.2)
 
 
 def fleet(base_col):
@@ -87,13 +120,13 @@ def board_hash(ships, salt):
 def main():
     global DNA
     cells_json = subprocess.run(
-        [HC, "sandbox", "--piped", "call", "-r", str(PORTS["alice"]), "list-cells"],
+        [HC, "client", "call", "--port", str(PORTS["alice"]), "list-cells"],
         input="\n", capture_output=True, text=True,
     ).stdout.strip().splitlines()[-1]
     DNA = json.loads(cells_json)[0]["dna_hash"]
 
     bob_cells = subprocess.run(
-        [HC, "sandbox", "--piped", "call", "-r", str(PORTS["bob"]), "list-cells"],
+        [HC, "client", "call", "--port", str(PORTS["bob"]), "list-cells"],
         input="\n", capture_output=True, text=True,
     ).stdout.strip().splitlines()[-1]
     bob_key = json.loads(bob_cells)[0]["agent_pub_key"]
@@ -107,14 +140,20 @@ def main():
     print("\n[setup]")
     game = call("alice", "create_game_invite", bob_key)
     print(f"  game created")
-    call("bob", "accept_invite", game)
+    deadline = time.monotonic() + SYNC_TIMEOUT
+    while not (pending := call_synced("bob", "get_pending_invites", None)):
+        assert time.monotonic() < deadline, "invite never reached bob"
+        time.sleep(0.2)
+    assert len(pending) == 1, pending
+    print("  bob sees the invite")
+    call_synced("bob", "accept_invite", game)
     print("  bob accepted")
 
     call("alice", "commit_board", {"gameHash": game, "boardHash": board_hash(alice_fleet, alice_salt)})
-    call("bob", "commit_board", {"gameHash": game, "boardHash": board_hash(bob_fleet, bob_salt)})
+    call_synced("bob", "commit_board", {"gameHash": game, "boardHash": board_hash(bob_fleet, bob_salt)})
     print("  both boards committed")
 
-    state = call("alice", "get_game_state", game)
+    state = wait_state("alice", game, lambda s: s["status"] == "inProgress")
     assert state["status"] == "inProgress", state["status"]
     print(f"  status: {state['status']}")
 
@@ -125,28 +164,34 @@ def main():
 
     print(f"\n[play] {len(alice_targets)} cells to sink")
     for i, target in enumerate(alice_targets):
-        shot = call("alice", "fire_shot", {"gameHash": game, "coordinate": target})
-        call("bob", "answer_shot_with_board", {"shotHash": shot, "ships": bob_fleet})
+        shot = call_synced("alice", "fire_shot", {"gameHash": game, "coordinate": target})
+        call_synced("bob", "answer_shot_with_board", {"shotHash": shot, "ships": bob_fleet})
 
-        state = call("alice", "get_game_state", game)
+        state = wait_state("alice", game, lambda s: len(s["hostShots"]) == i + 1
+                           and s["hostShots"][i]["hit"] is not None)
+        assert len(state["hostShots"]) == i + 1 and state["hostShots"][i]["hit"] is not None
         if state["winner"] is not None:
             print(f"  turn {2 * i}: {target} -> fleet sunk")
             break
-        shot = call("bob", "fire_shot", {"gameHash": game, "coordinate": bob_targets[i]})
-        call("alice", "answer_shot_with_board", {"shotHash": shot, "ships": alice_fleet})
+        shot = call_synced("bob", "fire_shot", {"gameHash": game, "coordinate": bob_targets[i]})
+        call_synced("alice", "answer_shot_with_board", {"shotHash": shot, "ships": alice_fleet})
         print(f"  turn {2 * i}: alice {target} hit / bob {bob_targets[i]} miss")
 
-    state = call("bob", "get_game_state", game)
+    state = wait_state("bob", game, lambda s: s["status"] == "reveal")
     assert state["status"] == "reveal", state["status"]
     assert len(state["hostShots"]) == 17, len(state["hostShots"])
     assert all(s["hit"] is True for s in state["hostShots"])
     assert all(s["hit"] is False for s in state["guestShots"])
+    named = [s["ship"] for s in state["hostShots"]]
+    assert all(named.count(t) == n for t, n in FLEET_SIZES.items()), named
     print(f"  winner: host (alice), status {state['status']}")
 
     print("\n[reveal]")
-    call("alice", "reveal_board", {"gameHash": game, "ships": alice_fleet, "salt": list(alice_salt)})
-    call("bob", "reveal_board", {"gameHash": game, "ships": bob_fleet, "salt": list(bob_salt)})
-    state = call("alice", "get_game_state", game)
+    call_synced("alice", "reveal_board", {"gameHash": game, "ships": alice_fleet, "salt": list(alice_salt)})
+    call_synced("bob", "reveal_board", {"gameHash": game, "ships": bob_fleet, "salt": list(bob_salt)})
+    # Both players must see both reveals before either audits the game.
+    wait_state("bob", game, lambda s: s["status"] == "complete")
+    state = wait_state("alice", game, lambda s: s["status"] == "complete")
     assert state["status"] == "complete", state["status"]
     print(f"  both revealed, status {state['status']}")
 

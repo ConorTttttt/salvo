@@ -22,4 +22,10 @@ pub enum LinkTypes {
     ShotToResult,
     /// Game -> `BoardReveal`.
     GameToReveal,
+    /// Invited agent's key -> game, authored by the host. This is how an
+    /// invite reaches a guest who was offline when the signal was sent.
+    InviteToAgent,
+    /// Shared lobby anchor -> agent key: "I am ready for a game". The only
+    /// link type that may be deleted, and only by its author.
+    LobbyReady,
 }

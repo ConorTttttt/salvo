@@ -13,16 +13,14 @@ battleship_integrity = { workspace = true }
 battleship = { path = "../dnas/battleship/zomes/coordinator/battleship" }
 
 [dev-dependencies]
-# `sweettest` brings in the test conductor and swaps sqlite-encrypted for plain
-# sqlite, so default features are off. The two that must be added back by hand
-# are the wasm engine and a network transport - without `transport-iroh`
-# kitsune2 is built with no transport factory at all.
-holochain = { version = "=0.6.3", default-features = false, features = [
+# `sweettest` brings in the test conductor. Default features are off because the
+# tests do not need at-rest database encryption, so the wasm engine has to be
+# added back by hand. (iroh is the only transport in 0.7 and is always built.)
+holochain = { version = "=0.7.3", default-features = false, features = [
   "sweettest",
-  "wasmer_sys",
-  "transport-iroh",
+  "wasmer-sys-cranelift",
 ] }
-holochain_types = "=0.6.3"
-holo_hash = "=0.6.3"
+holochain_types = "=0.7.3"
+holo_hash = "=0.7.3"
 tokio = { version = "1", features = ["full"] }
 serde = { workspace = true }

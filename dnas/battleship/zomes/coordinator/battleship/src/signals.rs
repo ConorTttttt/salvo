@@ -5,6 +5,7 @@
 //! also recoverable from the DHT via `get_game_state`. A UI should treat a
 //! signal as "something changed, refresh", not as the record itself.
 
+use battleship_integrity::ShipType;
 use hdk::prelude::*;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -28,6 +29,8 @@ pub enum BattleshipSignal {
         game_hash: ActionHash,
         shot_hash: ActionHash,
         hit: bool,
+        /// Which ship was hit, if any.
+        ship: Option<ShipType>,
     },
     /// All 17 cells of one fleet have been hit.
     GameOver {

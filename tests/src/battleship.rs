@@ -11,7 +11,7 @@
 //! Cross-agent reads only work once both conductors have integrated each
 //! other's ops, so every write is followed by `await_consistency` before the
 //! other agent reads it. `await_consistency` is the 60-second variant in
-//! holochain 0.6; use `await_consistency_s` if a case needs longer.
+//! holochain 0.7; use `await_consistency_s` if a case needs longer.
 
 #[cfg(test)]
 mod tests {
@@ -19,7 +19,7 @@ mod tests {
 
     use battleship::{
         AnswerShotInput, CommitBoardInput, FireShotInput, GameState, GameStatus, GameVerification,
-        RevealBoardInput,
+        PendingInvite, ReadyPlayer, RespondToShotInput, RevealBoardInput,
     };
     use battleship_integrity::{
         compute_board_hash, format_coordinate, ShipPlacement, ShipType, SALT_LEN,
@@ -112,7 +112,7 @@ mod tests {
     impl Game {
         async fn setup() -> Self {
             let dna = load_dna().await;
-            let mut conductors = SweetConductorBatch::from_standard_config_rendezvous(2).await;
+            let mut conductors = SweetConductorBatch::standard(2).await;
 
             let cells = conductors
                 .setup_app("battleship", [&dna])
@@ -587,5 +587,119 @@ mod tests {
                 },
             )
             .await;
+    }
+    // -----------------------------------------------------------------------
+    // 6. Naming the ship that was hit
+    // -----------------------------------------------------------------------
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hit_ship_is_named_and_audited() {
+        let game = Game::setup().await;
+        let bob_fleet = left_fleet();
+        let game_hash = game.start(&right_fleet(), &bob_fleet).await;
+
+        // An honest answer names the ship, and the shooter can see it.
+        game.play_turn(0, &game_hash, "A0", &bob_fleet).await;
+        let state: GameState = game.call(0, "get_game_state", game_hash.clone()).await;
+        assert_eq!(state.host_shots[0].ship, Some(ShipType::Carrier));
+
+        // A miss names none.
+        game.play_turn(1, &game_hash, "B0", &right_fleet()).await;
+        let state: GameState = game.call(1, "get_game_state", game_hash.clone()).await;
+        assert_eq!(state.guest_shots[0].hit, Some(false));
+        assert_eq!(state.guest_shots[0].ship, None);
+
+        // C0 is Bob's battleship.
+        let shot_hash: ActionHash = game
+            .call(
+                0,
+                "fire_shot",
+                FireShotInput {
+                    game_hash: game_hash.clone(),
+                    coordinate: "C0".to_string(),
+                },
+            )
+            .await;
+        game.sync().await;
+
+        // He may not report a hit without saying what was hit.
+        let result: Result<ActionHash, String> = game
+            .try_call(
+                1,
+                "respond_to_shot",
+                RespondToShotInput { shot_hash: shot_hash.clone(), hit: true, ship: None },
+            )
+            .await;
+        assert!(result.is_err(), "a hit must name a ship, got {result:?}");
+
+        // He can lie about which, but the audit catches it.
+        let _: ActionHash = game
+            .call(
+                1,
+                "respond_to_shot",
+                RespondToShotInput { shot_hash, hit: true, ship: Some(ShipType::Destroyer) },
+            )
+            .await;
+        let _: ActionHash = game
+            .call(
+                1,
+                "reveal_board",
+                RevealBoardInput {
+                    game_hash: game_hash.clone(),
+                    ships: bob_fleet,
+                    salt: salt(2),
+                },
+            )
+            .await;
+        game.sync().await;
+
+        let v: GameVerification = game.call(0, "verify_game", game_hash).await;
+        assert_eq!(v.guest.commitment_matches, Some(true));
+        assert_eq!(v.guest.answers_match_board, Some(false));
+        assert_eq!(v.guest.discrepancies.len(), 1, "{:?}", v.guest.discrepancies);
+        assert!(v.guest.discrepancies[0].contains("C0"));
+    }
+
+    // -----------------------------------------------------------------------
+    // 7. Lobby listings and pending invites
+    // -----------------------------------------------------------------------
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lobby_listing_and_pending_invite() {
+        let game = Game::setup().await;
+
+        // Bob advertises; Alice sees him. Repeating it does not list him twice.
+        let _: () = game.call(1, "set_ready", true).await;
+        let _: () = game.call(1, "set_ready", true).await;
+        game.sync().await;
+        let ready: Vec<ReadyPlayer> = game.call(0, "get_ready_players", ()).await;
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].agent, game.bob_key());
+
+        // He can withdraw, and list himself again.
+        let _: () = game.call(1, "set_ready", false).await;
+        game.sync().await;
+        let ready: Vec<ReadyPlayer> = game.call(0, "get_ready_players", ()).await;
+        assert!(ready.is_empty(), "withdrawn listing still shown: {ready:?}");
+        let _: () = game.call(1, "set_ready", true).await;
+        game.sync().await;
+
+        // Alice's invite is waiting for Bob on the DHT, with no signal involved.
+        let game_hash: ActionHash = game.call(0, "create_game_invite", game.bob_key()).await;
+        game.sync().await;
+        let pending: Vec<PendingInvite> = game.call(1, "get_pending_invites", ()).await;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].game_hash, game_hash);
+        assert_eq!(pending[0].host, game.alice_key());
+        let hers: Vec<PendingInvite> = game.call(0, "get_pending_invites", ()).await;
+        assert!(hers.is_empty(), "the host has nothing to accept: {hers:?}");
+
+        // Accepting clears both the invite and his listing.
+        let _: ActionHash = game.call(1, "accept_invite", game_hash).await;
+        game.sync().await;
+        let pending: Vec<PendingInvite> = game.call(1, "get_pending_invites", ()).await;
+        assert!(pending.is_empty());
+        let ready: Vec<ReadyPlayer> = game.call(0, "get_ready_players", ()).await;
+        assert!(ready.is_empty(), "a player in a game is still listed: {ready:?}");
     }
 }

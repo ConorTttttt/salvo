@@ -133,6 +133,10 @@ pub fn validate_shot(shot: &Shot, author: &AgentPubKey) -> ExternResult<Validate
 }
 
 pub fn validate_shot_result(result: &ShotResult, author: &AgentPubKey) -> ExternResult<ValidateCallbackResult> {
+    // A hit names the ship it landed on, and a miss names none.
+    if result.hit != result.ship.is_some() {
+        return invalid("a shot result must name a ship if, and only if, it is a hit");
+    }
     // `shooter` is a self-declared field, so checking `result.shooter != author`
     // on its own proves nothing: a shooter who names their opponent here becomes
     // eligible to answer their own shot, and can then report "hit" on all
@@ -188,40 +192,71 @@ fn no_updates_or_deletes(what: &str) -> ExternResult<ValidateCallbackResult> {
 
 pub fn validate_op(op: Op) -> ExternResult<ValidateCallbackResult> {
     match op.flattened::<EntryTypes, LinkTypes>()? {
-        // StoreEntry carries the entry and its Create/Update action.
-        FlatOp::StoreEntry(entry_op) => match entry_op {
-            OpEntry::CreateEntry { app_entry, action } => validate_entry(&app_entry, &action.author),
+        // CreateEntry carries the entry and its Create/Update action.
+        FlatOp::CreateEntry(entry_op) => match entry_op {
+            OpEntry::CreateEntry { app_entry, action } => validate_entry(&app_entry, action.author()),
             OpEntry::UpdateEntry { .. } => no_updates_or_deletes("game records"),
             _ => Ok(ValidateCallbackResult::Valid),
         },
 
-        // StoreRecord sees the same creates again from the record authority's
+        // CreateRecord sees the same creates again from the record authority's
         // side, plus the deletes. Re-checking the entry here keeps the rule
         // enforced no matter which authority a peer asks.
-        FlatOp::StoreRecord(record_op) => match record_op {
+        FlatOp::CreateRecord(record_op) => match record_op {
             OpRecord::CreateEntry { app_entry, action } => {
-                validate_entry(&app_entry, &action.author)
+                validate_entry(&app_entry, action.author())
             }
             OpRecord::UpdateEntry { .. } => no_updates_or_deletes("game records"),
             OpRecord::DeleteEntry { .. } => no_updates_or_deletes("game records"),
-            OpRecord::DeleteLink { .. } => no_updates_or_deletes("game links"),
+            OpRecord::DeleteLink { action } => {
+                let original = must_get_action(action.data.link_add_address.clone())?;
+                let original = original.action();
+                let ActionData::CreateLink(link) = &original.data else {
+                    return invalid("a link deletion must name a link creation");
+                };
+                match LinkTypes::from_type(link.zome_index, link.link_type)? {
+                    Some(link_type) => {
+                        validate_delete_link(link_type, original.author(), action.author())
+                    }
+                    None => Ok(ValidateCallbackResult::Valid),
+                }
+            }
             _ => Ok(ValidateCallbackResult::Valid),
         },
 
-        FlatOp::RegisterDeleteLink { .. } => no_updates_or_deletes("game links"),
+        FlatOp::Link(link_op) => match link_op {
+            OpLink::DeleteLink {
+                original_action,
+                link_type,
+                action,
+            } => validate_delete_link(link_type, original_action.author(), action.author()),
 
-        // Link creation: the shape of each link type.
-        FlatOp::RegisterCreateLink {
-            base_address,
-            target_address,
-            link_type,
-            action,
-            ..
-        } => validate_create_link(base_address, target_address, link_type, &action.author),
+            // Link creation: the shape of each link type.
+            OpLink::CreateLink { link_type, action } => validate_create_link(
+                action.data.base_address.clone(),
+                action.data.target_address.clone(),
+                link_type,
+                action.author(),
+            ),
+        },
 
         // Everything else (agent activity, updates to non-app entries, ...)
         // has no app-specific rule.
         _ => Ok(ValidateCallbackResult::Valid),
+    }
+}
+
+/// Game links are part of the audit trail. A lobby listing is not, so its
+/// author, and nobody else, may withdraw it.
+fn validate_delete_link(
+    link_type: LinkTypes,
+    original_author: &AgentPubKey,
+    author: &AgentPubKey,
+) -> ExternResult<ValidateCallbackResult> {
+    match link_type {
+        LinkTypes::LobbyReady if original_author == author => Ok(ValidateCallbackResult::Valid),
+        LinkTypes::LobbyReady => invalid("only its author may withdraw a lobby listing"),
+        _ => no_updates_or_deletes("game links"),
     }
 }
 
@@ -231,6 +266,17 @@ fn validate_create_link(
     link_type: LinkTypes,
     author: &AgentPubKey,
 ) -> ExternResult<ValidateCallbackResult> {
+    // The one link type whose target is an agent rather than a game record.
+    if let LinkTypes::LobbyReady = link_type {
+        if base_address.into_entry_hash().is_none() {
+            return invalid("LobbyReady must be based on the lobby anchor");
+        }
+        if target_address.into_agent_pub_key().as_ref() != Some(author) {
+            return invalid("an agent may only list themselves in the lobby");
+        }
+        return Ok(ValidateCallbackResult::Valid);
+    }
+
     if target_address.into_action_hash().is_none() {
         return invalid("link target must be an action hash");
     }
@@ -248,6 +294,18 @@ fn validate_create_link(
             }
             Ok(ValidateCallbackResult::Valid)
         }
+
+        // Anyone may invite anyone, so only the shape is checked here. Whether
+        // the target really is an invite for this agent, written by the link's
+        // author, is checked by the reader, `get_pending_invites`.
+        LinkTypes::InviteToAgent => {
+            if base_address.into_agent_pub_key().is_none() {
+                return invalid("InviteToAgent must be based on an agent public key");
+            }
+            Ok(ValidateCallbackResult::Valid)
+        }
+
+        LinkTypes::LobbyReady => unreachable!("handled above"),
 
         // The game-scoped links are shape-checked only. "This link's target is
         // an entry that belongs to the game named by its base" is a

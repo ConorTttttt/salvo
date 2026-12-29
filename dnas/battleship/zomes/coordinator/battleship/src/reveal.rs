@@ -132,7 +132,16 @@ fn verify_player(
                 let Some((row, col)) = parse_coordinate(&shot.coordinate) else {
                     continue; // validation rejects these; nothing to replay
                 };
-                let truth = is_hit(&reveal.ships, row, col);
+                let actual = ship_at(&reveal.ships, row, col);
+                let truth = actual.is_some();
+                if truth == claimed && actual != record.ship {
+                    answers_ok = false;
+                    discrepancies.push(format!(
+                        "turn {}: named {:?} as the ship hit at {}, but the revealed board \
+                         says {:?}",
+                        shot.turn, record.ship, shot.coordinate, actual,
+                    ));
+                }
                 if truth != claimed {
                     answers_ok = false;
                     discrepancies.push(format!(

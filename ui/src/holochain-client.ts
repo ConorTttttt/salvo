@@ -28,8 +28,11 @@ import {
   type BattleshipSignal,
   type GameState,
   type GameVerification,
+  type PendingInvite,
+  type ReadyPlayer,
   type RevealedBoard,
   type ShipPlacement,
+  type ShipType,
 } from './types';
 
 const ROLE_NAME = 'battleship';
@@ -101,7 +104,7 @@ export class BattleshipClient {
   /** Current transport connection count — the header's live-peer indicator. */
   async peerCount(): Promise<number> {
     const stats = await this.client.dumpNetworkStats();
-    return stats?.connections?.length ?? 0;
+    return stats?.transport_stats?.connections?.length ?? 0;
   }
 
   /**
@@ -145,14 +148,15 @@ export class BattleshipClient {
     return this.call('fire_shot', { gameHash, coordinate });
   }
 
-  respondToShot(shotHash: ActionHash, hit: boolean): Promise<ActionHash> {
-    return this.call('respond_to_shot', { shotHash, hit });
+  /** `ship` is the ship that was hit, or null for a miss. */
+  respondToShot(shotHash: ActionHash, ship: ShipType | null): Promise<ActionHash> {
+    return this.call('respond_to_shot', { shotHash, hit: ship !== null, ship });
   }
 
   /**
    * Answer a shot from a board held locally. The fleet is sent to our own
    * conductor only - it never reaches the DHT or the opponent - and the zome
-   * works out hit-or-miss from the coordinate.
+   * works out what was hit from the coordinate.
    */
   answerShotWithBoard(
     shotHash: ActionHash,
@@ -179,6 +183,21 @@ export class BattleshipClient {
 
   getMyGames(): Promise<ActionHash[]> {
     return this.call('get_my_games', null);
+  }
+
+  /** Invites to this agent not yet accepted, whether or not a signal arrived. */
+  getPendingInvites(): Promise<PendingInvite[]> {
+    return this.call('get_pending_invites', null);
+  }
+
+  /** Advertise in the lobby, or stop. A listing lapses after 30 minutes. */
+  setReady(ready: boolean): Promise<void> {
+    return this.call('set_ready', ready);
+  }
+
+  /** Everyone advertising right now, this agent included. */
+  getReadyPlayers(): Promise<ReadyPlayer[]> {
+    return this.call('get_ready_players', null);
   }
 
   verifyGame(gameHash: ActionHash): Promise<GameVerification> {

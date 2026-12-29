@@ -8,8 +8,8 @@
 > installable `.AppImage` / `.dmg` / `.exe`.
 
 The desktop build wraps `battleship.webhapp` with **Holochain Kangaroo**
-(`github.com/holochain/kangaroo-electron`, branch `main-0.6` — targets
-Holochain 0.6.x, matching this repo). Kangaroo bundles a conductor + lair
+(`github.com/holochain/kangaroo-electron`, branch `main-0.7` — targets
+Holochain 0.7.x, matching this repo). Kangaroo bundles a conductor + lair
 keystore + the webhapp and serves the UI in a single Electron window.
 
 Kangaroo is a template you *fork*, not a dependency. This directory holds only
@@ -33,7 +33,7 @@ nix develop -c ./pack-webhapp.sh
 ## 2. Set up the fork
 
 ```bash
-git clone -b main-0.6 https://github.com/holochain/kangaroo-electron battleship-kangaroo
+git clone -b main-0.7 https://github.com/holochain/kangaroo-electron battleship-kangaroo
 cd battleship-kangaroo
 cp ../electron/kangaroo.config.ts .
 cp ../workdir/battleship.webhapp pouch/
@@ -46,9 +46,9 @@ yarn dev                 # run locally
 
 Each install is one Holochain agent. To play:
 
-- **Two machines** — install on both, they find each other over mDNS on the same
-  LAN (Kangaroo default), or via a shared bootstrap/signal if you set
-  `bootstrapUrl` / `signalUrl` in `kangaroo.config.ts`.
+- **Two machines** — install on both, they find each other through the
+  bootstrap and relay servers set as `bootstrapUrl` / `relayUrl` in
+  `kangaroo.config.ts`. Both installs must use the same ones.
 - **One machine, for testing** — run the fork twice with separate data dirs:
   `yarn dev` once, then `yarn dev -- --user-data-dir=/tmp/bship-2` (or just use
   the `hc-spin` dev loop above, which is simpler).
@@ -59,7 +59,8 @@ in, fire.
 
 ## Networking note
 
-Kangaroo's defaults use mDNS for peer discovery, which only works on the same
-local network. For play across the internet, point `bootstrapUrl` and
-`signalUrl` at a reachable bootstrap2/signal server (run your own from
-`github.com/holochain/kitsune2` or use a community one) and rebuild.
+Holochain 0.7 connects peers over iroh. `bootstrapUrl` is how peers discover
+each other and `relayUrl` helps them connect through NAT; there is no signal
+server any more. The config ships with Holochain's public test servers. For a
+real release run your own `kitsune2-bootstrap-srv` (one process serves both
+roles, from `github.com/holochain/kitsune2`), point both URLs at it and rebuild.

@@ -14,7 +14,8 @@ shooting starts. That comes from a commit-reveal scheme:
    random salt, and publishes only `SHA-256(canonical fleet encoding || salt)`
    as a `BoardCommitment`. The layout never leaves their machine.
 2. **Play.** Players alternate. A `Shot` names a coordinate; the defender
-   answers with a `ShotResult` saying hit or miss. Both are signed entries on
+   answers with a `ShotResult` saying hit or miss and, for a hit, which ship.
+   Both are signed entries on
    the author's source chain, so neither can be retracted or rewritten.
 3. **Reveal.** At the end both publish a `BoardReveal` with the fleet and salt.
 4. **Verify.** `verify_game` re-derives each commitment from each reveal and
@@ -65,7 +66,8 @@ and the network would never converge. So:
 * **Integrity zome — shape.** Digest length is 32 bytes; a coordinate matches
   `[A-J][0-9]`; a fleet is exactly the five standard ships, in bounds and
   non-overlapping, with a 32-byte salt; a shot is authored by its shooter; a
-  shot result is *not*; game records are append-only.
+  shot result is *not*, and names a ship exactly when it is a hit; game records
+  are append-only. A lobby listing is the exception: its author may delete it.
 * **Coordinator zome — history.** Whose turn it is, whether both boards are
   sealed, whether a shot was already answered, whether a reveal opens its
   commitment, whether the game is over.
@@ -95,11 +97,14 @@ cd ui && npm install && npm run typecheck && npm start
 | `accept_invite(game_hash)` | Guest joins. |
 | `commit_board({gameHash, boardHash})` | Publish the sealed board. |
 | `fire_shot({gameHash, coordinate})` | Call a coordinate on your turn. |
-| `respond_to_shot({shotHash, hit})` | Answer a shot fired at you. |
+| `respond_to_shot({shotHash, hit, ship})` | Answer a shot fired at you, naming the ship if hit. |
 | `answer_shot_with_board({shotHash, ships})` | Answer honestly from a local fleet. |
 | `reveal_board({gameHash, ships, salt})` | Open your commitment. |
 | `get_game_state(game_hash)` | Full state, replayed from the DHT. |
 | `get_my_games()` | Games this agent is in. |
+| `get_pending_invites()` | Invites to you that you have not accepted. |
+| `set_ready(bool)` | List yourself in the lobby for 30 minutes, or withdraw. |
+| `get_ready_players()` | Who is currently listed. |
 | `get_reveals(game_hash)` | Boards opened so far. |
 | `verify_game(game_hash)` | Replay and audit the whole game. |
 | `compute_commitment({ships, salt})` | Digest a board without publishing. |
@@ -133,23 +138,24 @@ recording:
 * **Turn order requires the previous shot to be answered.** Parity alone stops
   a player firing twice, but without this a player could run ahead and leave
   gaps in the history the replay depends on.
-* **SHA-256 is computed in wasm.** Holochain 0.6 exposes no SHA-256 host
+* **SHA-256 is computed in wasm.** Holochain 0.7 exposes no SHA-256 host
   function — `hdi::hash` offers only `hash_entry`/`hash_action`, which are
   Blake2b — so the zomes use the `sha2` crate.
 
 ## Version pinning
 
-Built against holonix `main-0.6`, which ships holochain 0.6.3. The zomes use
-`hdk =0.6.3` / `hdi =0.7.3`, the pairing that matches that conductor (`hdk`
-0.6.3 depends on `hdi` =0.7.3).
+Built against holonix `main-0.7`, which ships holochain 0.7.3. The zomes use
+`hdk =0.7.3` / `hdi =0.8.3`, the pairing that matches that conductor (`hdk`
+0.7.3 depends on `hdi` =0.8.3).
 
-`Cargo.lock` is seeded from holochain 0.6.3's own lockfile. This is load-bearing:
-holochain 0.6.3 is built against release-candidate versions of the RustCrypto
-stack (`digest 0.11.0-rc.3`, `sha1`/`sha2 0.11.0-rc.2`, `crypto-common
-0.2.0-rc.4`, `chacha20 0.10.0-rc.2`) and pre-release `curve25519-dalek`. A lock
-resolved from scratch picks the final releases of those crates, which are
-mutually incompatible with the rc-era ones, and the build fails deep inside
-`curve25519-dalek` or `kitsune2`. Do not regenerate the lockfile from scratch.
+`Cargo.lock` is seeded from holochain 0.7.3's own lockfile, so the test
+conductor is built from the same dependency versions upstream tested. When
+upgrading, start from the new release's lockfile rather than resolving from
+scratch.
+
+Holochain 0.7 cannot read 0.6 databases, and the DNA hash changed with the
+upgrade. Players on 0.6 and 0.7 builds are on separate networks, and games
+from a 0.6 install do not carry over.
 
 `.cargo/config.toml` selects getrandom's custom backend for the wasm target.
 Zome wasm runs in Holochain's wasmer host, which has no getrandom platform
