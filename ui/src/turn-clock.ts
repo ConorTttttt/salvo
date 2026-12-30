@@ -2,11 +2,16 @@
 
 import type { EndReason, GameState } from './types';
 
-/** Offered when inviting. Seconds, or null for no limit. */
-export const TURN_LIMITS: ReadonlyArray<number | null> = [
-  60, 120, 300, 900, 3600, 86400, null,
+/**
+ * Offered when inviting, in seconds. "No limit" is not on offer, because a losing
+ * player could then stop answering and the game would never have a result. An
+ * older version can still send such an invite.
+ */
+export const TURN_LIMITS: ReadonlyArray<number> = [
+  60, 120, 300, 900, 3600, 86400, 604800,
 ];
 export const DEFAULT_TURN_LIMIT = 86400;
+export const LONGEST_TURN_LIMIT = 604800;
 
 /**
  * How long after the deadline to claim. The zome waits 5 seconds, so that a
@@ -28,9 +33,12 @@ export function formatLimit(secs: number | null): string {
   return `${n} ${unit}${n === 1 ? '' : 's'} per turn`;
 }
 
-/** "0:09", "4:30", "23h 59m" */
+/** "0:09", "4:30", "23h 59m", "6d 23h" */
 export function formatRemaining(ms: number): string {
   const secs = Math.max(0, Math.ceil(ms / 1000));
+  if (secs >= 2 * 86400) {
+    return `${Math.floor(secs / 86400)}d ${Math.floor((secs % 86400) / 3600)}h`;
+  }
   if (secs >= 3600) {
     return `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`;
   }

@@ -18,6 +18,7 @@ mod tests {
     use std::path::PathBuf;
 
     use battleship::{
+        BattleshipSignal, MAX_RECORDS_PER_PLAYER,
         AnswerShotInput, CommitBoardInput, CreateGameInviteInput, EndReason, FireShotInput, GameState, GameStatus, GameVerification,
         PendingInvite, ReadyPlayer, RespondToShotInput, RevealBoardInput,
     };
@@ -27,11 +28,31 @@ mod tests {
     };
     use holo_hash::{ActionHash, AgentPubKey};
     use holochain::sweettest::{
-        await_consistency, SweetCell, SweetConductorBatch, SweetDnaFile,
+        await_consistency, await_consistency_s, SweetCell, SweetConductorBatch, SweetDnaFile,
     };
     use holochain_types::prelude::DnaFile;
+    use holochain_types::signal::Signal;
+    use serde::Serialize;
 
     const ZOME: &str = "battleship";
+
+    /// What `raw_signal` in tests/raw_zome takes.
+    #[derive(Serialize, Debug, Clone)]
+    #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+    enum ForgedSignal {
+        Invited {
+            game_hash: ActionHash,
+            host: AgentPubKey,
+            turn_limit_secs: Option<u32>,
+        },
+        GameOver {
+            game_hash: ActionHash,
+        },
+        BoardRevealed {
+            game_hash: ActionHash,
+            revealer: AgentPubKey,
+        },
+    }
 
     // -----------------------------------------------------------------------
     // Fixtures
@@ -835,8 +856,17 @@ mod tests {
             game.try_call(1, "accept_invite", cancelled).await;
         assert!(result.is_err());
 
-        // Once both boards are sealed, resigning is losing.
+        // Until a player has moved, giving up only cancels, even with both boards
+        // sealed.
+        let unplayed = game.start(&right_fleet(), &left_fleet()).await;
+        let _: ActionHash = game.call(1, "resign_game", unplayed.clone()).await;
+        game.sync().await;
+        let state = game.state(0, &unplayed).await;
+        assert_eq!(state.ended_by, Some(EndReason::Cancelled));
+
+        // After that, resigning is losing.
         let game_hash = game.start(&right_fleet(), &left_fleet()).await;
+        game.play_turn(0, &game_hash, "A0", &left_fleet()).await;
         let no_limit: Result<ActionHash, String> =
             game.try_call(1, "claim_timeout", game_hash.clone()).await;
         assert!(no_limit.is_err(), "there is no limit to run out of");
@@ -954,5 +984,116 @@ mod tests {
         assert_eq!(state.ended_by, Some(EndReason::RuleBroken));
         let v: GameVerification = game.call(1, "verify_game", game_hash.clone()).await;
         assert!(v.host.broke_rules && !v.guest.broke_rules && !v.verified);
+    }
+    /// A host who never seals a board cannot start the guest's clock.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unsealed_host_cannot_win_on_time() {
+        let game = Game::setup_with(raw_dna_path()).await;
+        let limit = MIN_TURN_LIMIT_SECS;
+        let game_hash = game.invite(Some(limit)).await;
+        game.sync().await;
+        let _: ActionHash = game.call(1, "accept_invite", game_hash.clone()).await;
+        let seal = CommitBoardInput {
+            game_hash: game_hash.clone(),
+            board_hash: compute_board_hash(&left_fleet(), &salt(2)),
+        };
+        let guest_board: ActionHash = game.call(1, "commit_board", seal).await;
+        game.sync().await;
+
+        let shot = Shot {
+            game_hash: game_hash.clone(),
+            turn: 0,
+            coordinate: "A0".into(),
+            shooter: game.alice_key(),
+            previous: guest_board,
+        };
+        let shot = game.raw(0, "raw_shot", shot).await.expect("validation allows it");
+        game.sync().await;
+        let answer = AnswerShotInput { shot_hash: shot.clone(), ships: left_fleet() };
+        let r: Result<ActionHash, String> =
+            game.try_call(1, "answer_shot_with_board", answer).await;
+        assert!(r.unwrap_err().contains("both boards must be sealed"));
+
+        tokio::time::sleep(std::time::Duration::from_secs(u64::from(limit) + 1)).await;
+        let claim = TimeoutClaim { game_hash: game_hash.clone(), since: shot };
+        game.raw(0, "raw_claim", claim).await.expect("validation allows it");
+        game.sync().await;
+        for who in 0..2 {
+            let state = game.state(who, &game_hash).await;
+            assert_eq!(state.ended_by, None);
+            assert_eq!(state.status, GameStatus::WaitingForBoards);
+        }
+    }
+
+    /// Thousands of junk records would slow every read, so they forfeit the game.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn flooding_a_game_forfeits_it() {
+        let game = Game::setup_with(raw_dna_path()).await;
+        let game_hash = game.start(&right_fleet(), &left_fleet()).await;
+        game.play_turn(0, &game_hash, "A0", &left_fleet()).await;
+
+        let count = MAX_RECORDS_PER_PLAYER as u32;
+        let _: () = game.conductors[0]
+            .call(&game.alice.zome("raw"), "raw_flood", (game_hash.clone(), count))
+            .await;
+        // That many records take a while to spread.
+        await_consistency_s(300, [&game.alice, &game.bob])
+            .await
+            .expect("conductors failed to reach consistency");
+        for who in 0..2 {
+            let state = game.state(who, &game_hash).await;
+            assert_eq!(state.winner, Some(game.bob_key()));
+            assert_eq!(state.ended_by, Some(EndReason::RuleBroken));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn forged_signals_are_dropped() {
+        let game = Game::setup_with(raw_dna_path()).await;
+        let game_hash = game.start(&right_fleet(), &left_fleet()).await;
+        // A game of Bob's that has nothing to do with Alice.
+        let friend = AgentPubKey::from_raw_36(vec![7; 36]);
+        let other_game: ActionHash = game
+            .call(
+                1,
+                "create_game_invite",
+                CreateGameInviteInput { guest: friend.clone(), turn_limit_secs: None },
+            )
+            .await;
+
+        let mut signals = game.conductors[1].subscribe_to_app_signals("battleship".into());
+        let send = |signal: ForgedSignal| {
+            let input = (game.bob_key(), signal);
+            async { game.conductors[0].call::<_, ()>(&game.alice.zome("raw"), "raw_signal", input).await }
+        };
+        // In a friend's name, in Bob's own name, and about someone else's game.
+        send(ForgedSignal::Invited {
+            game_hash: game_hash.clone(),
+            host: friend.clone(),
+            turn_limit_secs: None,
+        })
+        .await;
+        send(ForgedSignal::BoardRevealed {
+            game_hash: game_hash.clone(),
+            revealer: game.bob_key(),
+        })
+        .await;
+        send(ForgedSignal::GameOver { game_hash: other_game }).await;
+        // The last one is genuine, so it is the only one to arrive.
+        send(ForgedSignal::GameOver { game_hash: game_hash.clone() }).await;
+
+        let wait = std::time::Duration::from_secs(20);
+        let first = tokio::time::timeout(wait, signals.recv())
+            .await
+            .expect("the genuine signal arrives")
+            .unwrap();
+        let Signal::App { signal, .. } = first else {
+            panic!("unexpected signal {first:?}");
+        };
+        match signal.into_inner().decode::<BattleshipSignal>().unwrap() {
+            BattleshipSignal::GameOver { game_hash: heard } => assert_eq!(heard, game_hash),
+            other => panic!("a forged signal got through: {other:?}"),
+        }
+        assert!(signals.try_recv().is_err(), "nothing else arrives");
     }
 }

@@ -179,7 +179,7 @@ pub fn link_to_game(game_hash: &ActionHash, record: &ActionHash) -> ExternResult
     Ok(())
 }
 
-/// Every record of a game that has reached us.
+/// Every record of a game that has reached us and is not dated in the future.
 ///
 /// A record that is linked but not here yet is skipped: the replay treats it as
 /// a move not made yet, and a later read will find it.
@@ -191,24 +191,34 @@ pub fn load_facts(game_hash: &ActionHash, players: &Players) -> ExternResult<Fac
     );
     let is_player = |agent: &AgentPubKey| agent == &players.host || agent == &players.guest;
 
+    // Anyone can create a link, so ask for the players' own and nothing else.
+    let agents = [&players.host, &players.guest];
+    let queries = agents
+        .iter()
+        .map(|agent| {
+            let query = LinkQuery::try_new(game_hash.clone(), LinkTypes::GameToRecord)?
+                .author((*agent).clone());
+            Ok(GetLinksInput::from_query(query, GetStrategy::Network))
+        })
+        .collect::<ExternResult<Vec<_>>>()?;
     let mut hashes = HashSet::new();
-    for link in get_links(
-        LinkQuery::try_new(game_hash.clone(), LinkTypes::GameToRecord)?,
-        GetStrategy::Network,
-    )? {
-        // Anyone can create a link; strangers' links are noise.
-        if !is_player(&link.author) {
-            continue;
+    for (agent, mut links) in agents
+        .into_iter()
+        .zip(HDK.with(|h| h.borrow().get_links(queries))?)
+    {
+        links.retain(|l| &l.author == agent);
+        if links.len() > MAX_RECORDS_PER_PLAYER {
+            // Flooding forfeits the game, so which ones are kept decides nothing.
+            facts.flooders.push(agent.clone());
+            links.sort_by(|a, b| {
+                (a.timestamp, &a.create_link_hash).cmp(&(b.timestamp, &b.create_link_hash))
+            });
+            links.truncate(MAX_RECORDS_PER_PLAYER);
         }
-        if let Some(hash) = link.target.into_action_hash() {
-            hashes.insert(hash);
-        }
+        hashes.extend(links.into_iter().filter_map(|l| l.target.into_action_hash()));
     }
 
-    for hash in hashes {
-        let Some(record) = get_record(&hash)? else {
-            continue;
-        };
+    for (hash, record) in get_records(hashes)? {
         let author = record.action().author().clone();
         if !is_player(&author) {
             continue;
@@ -235,7 +245,41 @@ pub fn load_facts(game_hash: &ActionHash, players: &Players) -> ExternResult<Fac
             _ => {}
         }
     }
-    Ok(facts)
+    Ok(facts.as_of(&my_pub_key()?, sys_time()?))
+}
+
+/// Like [`get_record`] for many at once: those that can be found.
+fn get_records(hashes: HashSet<ActionHash>) -> ExternResult<Vec<(ActionHash, Record)>> {
+    let fetch = |hashes: &[ActionHash], options: GetOptions| {
+        let inputs = hashes
+            .iter()
+            .map(|hash| GetInput::new(hash.clone().into(), options.clone()))
+            .collect();
+        HDK.with(|h| h.borrow().get(inputs))
+    };
+    let mut found = Vec::new();
+    let mut keep = |hashes: Vec<ActionHash>, records: Vec<Option<Record>>| {
+        let mut missing = Vec::new();
+        for (hash, record) in hashes.into_iter().zip(records) {
+            match record {
+                Some(record) => found.push((hash, record)),
+                None => missing.push(hash),
+            }
+        }
+        missing
+    };
+
+    let hashes: Vec<_> = hashes.into_iter().collect();
+    let records = fetch(&hashes, GetOptions::local())?;
+    let missing = keep(hashes, records);
+    if !missing.is_empty() {
+        // One failed request fails them all, and a player can link to records that
+        // do not exist. So count a failure as "not here yet": those that did
+        // arrive have been stored, and the next read will find them.
+        let records = fetch(&missing, GetOptions::network()).unwrap_or_default();
+        keep(missing, records);
+    }
+    Ok(found)
 }
 
 /// Decode an entry by its declared type. Guessing from the fields would not do:
@@ -446,10 +490,6 @@ pub fn get_game_state(game_hash: ActionHash) -> ExternResult<GameState> {
     })
 }
 
-fn after(since: Timestamp, secs: u32) -> Timestamp {
-    Timestamp::from_micros(since.as_micros().saturating_add(i64::from(secs) * 1_000_000))
-}
-
 // ---------------------------------------------------------------------------
 // Ending a game early
 // ---------------------------------------------------------------------------
@@ -458,8 +498,8 @@ fn after(since: Timestamp, secs: u32) -> Timestamp {
 /// can reach us. The replay would throw out a claim that missed one anyway.
 pub const CLAIM_GRACE_SECS: u32 = 5;
 
-/// Give up. Before both boards are sealed this cancels the game, with no
-/// winner; after that the opponent wins. A guest can use it to decline.
+/// Give up. Until you have fired or answered a shot this cancels the game, with
+/// no winner; after that the opponent wins. A guest can use it to decline.
 #[hdk_extern]
 pub fn resign_game(game_hash: ActionHash) -> ExternResult<ActionHash> {
     let me = my_pub_key()?;

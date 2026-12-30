@@ -13,9 +13,31 @@
 //!
 //! A record may be missing because it has not synced yet. That is never treated
 //! as a violation, only as a move that has not been made.
+//!
+//! ## Dates
+//!
+//! Players date their own records, so a modified app can write any date it
+//! likes. The rules therefore lean on what follows what, not on dates alone:
+//!
+//! * a move counts as made no earlier than the move it follows;
+//! * there are no moves, and so no clock, until both boards are sealed;
+//! * a claim counts only once the full limit has passed since that move;
+//! * a claimant who has answered the reply, or resigned, has no claim;
+//! * a reveal beats a claim that there was none, whatever either is dated;
+//! * a game can be cancelled only by a player who has not moved in it.
+//!
+//! What this cannot settle is when a record was *sent*. A cheat can still hold
+//! back a move in a timed game, and there is no neutral clock to show it.
 
 use battleship_integrity::*;
 use hdk::prelude::*;
+
+/// The most records one player may attach to a game. An honest player needs one
+/// board, 100 shots, 100 answers, a reveal, and at most a claim per turn.
+pub const MAX_RECORDS_PER_PLAYER: usize = 400;
+
+/// How far ahead of our clock an opponent's record may be dated, at least.
+pub const CLOCK_SKEW_SECS: u32 = 5 * 60;
 
 /// A signed record, reduced to what the rules look at.
 #[derive(Clone, Debug)]
@@ -38,6 +60,8 @@ pub struct Facts {
     pub reveals: Vec<Fact<BoardReveal>>,
     pub resignations: Vec<Fact<Resignation>>,
     pub claims: Vec<Fact<TimeoutClaim>>,
+    /// Players who attached more than [`MAX_RECORDS_PER_PLAYER`] records.
+    pub flooders: Vec<AgentPubKey>,
 }
 
 impl Facts {
@@ -52,7 +76,35 @@ impl Facts {
             reveals: vec![],
             resignations: vec![],
             claims: vec![],
+            flooders: vec![],
         }
+    }
+
+    /// Drop what `me` should not act on yet, because it is dated in the future.
+    ///
+    /// Otherwise an opponent could claim the game before our time is up, simply
+    /// by dating the claim later: our app would stop playing, and the claim
+    /// would come true. Until then, a move of ours still beats it. Moves get some
+    /// leeway for a clock that is off, but not without end, or a move dated next
+    /// year would stop our own claims until then.
+    ///
+    /// Everyone still reaches the same verdict, once those dates have passed.
+    pub fn as_of(mut self, me: &AgentPubKey, now: Timestamp) -> Self {
+        fn keep<T>(facts: &mut Vec<Fact<T>>, me: &AgentPubKey, until: Timestamp) {
+            facts.retain(|f| &f.author == me || f.at <= until);
+        }
+        let leeway = self
+            .turn_limit_secs
+            .unwrap_or(REVEAL_LIMIT_SECS)
+            .max(CLOCK_SKEW_SECS);
+        let soon = after(now, leeway);
+        keep(&mut self.commitments, me, soon);
+        keep(&mut self.shots, me, soon);
+        keep(&mut self.results, me, soon);
+        keep(&mut self.reveals, me, soon);
+        keep(&mut self.resignations, me, soon);
+        keep(&mut self.claims, me, now);
+        self
     }
 
     /// The other player. `agent` must be one of the two.
@@ -74,6 +126,10 @@ impl Facts {
     }
 }
 
+pub fn after(since: Timestamp, secs: u32) -> Timestamp {
+    Timestamp::from_micros(since.as_micros().saturating_add(i64::from(secs) * 1_000_000))
+}
+
 /// Why a game is over.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -89,7 +145,7 @@ pub enum EndReason {
     RuleBroken,
     /// The records prove both players cheated. Nobody wins.
     BothBrokeRules,
-    /// Called off before both boards were sealed. Nobody wins.
+    /// Called off by a player who had not moved yet. Nobody wins.
     Cancelled,
 }
 
@@ -104,6 +160,9 @@ pub struct Ending {
 #[derive(Clone, Debug)]
 pub struct Move {
     pub shot: Fact<Shot>,
+    /// When the shot counts as fired: never before the move it follows,
+    /// whatever date it carries.
+    pub fired_at: Timestamp,
     pub answer: Option<Fact<ShotResult>>,
 }
 
@@ -146,9 +205,6 @@ fn by<'a, T>(facts: &'a [Fact<T>], author: &AgentPubKey) -> Vec<&'a Fact<T>> {
 pub fn replay(facts: &Facts) -> Replay {
     let mut host = conduct(facts, &facts.host);
     let mut guest = conduct(facts, &facts.guest);
-    let (moves, sunk) = play(facts, &mut host, &mut guest);
-    audit_answers(&facts.host, &mut host, &moves);
-    audit_answers(&facts.guest, &mut guest, &moves);
 
     // The first shot can be fired once the later of the two boards is sealed.
     let opening = match (&host.commitment, &guest.commitment) {
@@ -158,41 +214,53 @@ pub fn replay(facts: &Facts) -> Replay {
         }
         _ => None,
     };
+    let (moves, sunk) = match &opening {
+        Some((_, opened_at)) => play(facts, *opened_at, &mut host, &mut guest),
+        None => (vec![], None),
+    };
+    audit_answers(&facts.host, &mut host, &moves);
+    audit_answers(&facts.guest, &mut guest, &moves);
 
     let mut ending = [
         sunk.clone().map(|(ending, _)| ending),
-        resignation(facts, opening.as_ref().map(|(_, at)| *at)),
-        turn_timeout(facts, &moves, opening.as_ref().map(|(hash, _)| hash)),
+        resignation(facts, &moves),
+        opening.as_ref().and_then(|o| turn_timeout(facts, &moves, o)),
     ]
     .into_iter()
     .flatten()
     // Whatever happened first ended the game.
     .min_by_key(|e| e.at);
 
-    // A winner who will not open their board forfeits.
+    // A winner who will not open their board forfeits, until they do open it.
     let mut reveal_clock = None;
     if let (Some(e), Some((_, last_hit))) = (&ending, &sunk) {
         if let (EndReason::FleetSunk, Some(winner)) = (e.reason, &e.winner) {
             let loser = facts.opponent(winner);
             let revealed = if winner == &facts.host { &host.reveal } else { &guest.reveal };
-            let claim = by(&facts.claims, &loser).into_iter().find(|c| {
-                &c.entry.since == last_hit && revealed.as_ref().is_none_or(|r| r.at >= c.at)
-            });
-            if let Some(claim) = claim {
-                ending = Some(Ending {
-                    winner: Some(loser),
-                    reason: EndReason::RevealTimeout,
-                    at: claim.at,
-                });
-            } else if revealed.is_none() {
-                reveal_clock = Some((last_hit.clone(), e.at));
+            if revealed.is_none() {
+                let deadline = after(e.at, REVEAL_LIMIT_SECS);
+                let claim = by(&facts.claims, &loser)
+                    .into_iter()
+                    .find(|c| &c.entry.since == last_hit && c.at >= deadline);
+                if let Some(claim) = claim {
+                    ending = Some(Ending {
+                        winner: Some(loser),
+                        reason: EndReason::RevealTimeout,
+                        at: claim.at,
+                    });
+                } else {
+                    reveal_clock = Some((last_hit.clone(), e.at));
+                }
             }
         }
     }
 
     // Proof of cheating overrides the result, unless the cheat lost anyway or
-    // the game never started.
-    if opening.is_some() && ending.as_ref().is_none_or(|e| e.reason != EndReason::Cancelled) {
+    // the game never started. Flooding counts even then: the records left out
+    // might be the ones that show it did start.
+    let started =
+        opening.is_some() && ending.as_ref().is_none_or(|e| e.reason != EndReason::Cancelled);
+    if started || !facts.flooders.is_empty() {
         let at = ending.as_ref().map_or(Timestamp::from_micros(0), |e| e.at);
         let verdict = match (host.violations.is_empty(), guest.violations.is_empty()) {
             (true, true) => None,
@@ -212,7 +280,7 @@ pub fn replay(facts: &Facts) -> Replay {
 
     let clock = match (&ending, moves.last()) {
         (Some(_), _) => None,
-        (None, Some(last)) => Some((last.shot.hash.clone(), last.shot.at)),
+        (None, Some(last)) => Some((last.shot.hash.clone(), last.fired_at)),
         (None, None) => opening,
     };
 
@@ -230,6 +298,11 @@ pub fn replay(facts: &Facts) -> Replay {
 /// The first of each is binding.
 fn conduct(facts: &Facts, agent: &AgentPubKey) -> Conduct {
     let mut c = Conduct::default();
+    if facts.flooders.contains(agent) {
+        c.violations.push(format!(
+            "attached more than {MAX_RECORDS_PER_PLAYER} records to the game"
+        ));
+    }
 
     let commitments = by(&facts.commitments, agent);
     c.commitment = commitments.first().map(|f| (*f).clone());
@@ -263,10 +336,11 @@ fn conduct(facts: &Facts, agent: &AgentPubKey) -> Conduct {
     c
 }
 
-/// Walk the turns in order. Also returns the ending, and the hash of the last
-/// answer, if a fleet was sunk.
+/// Walk the turns in order, from when both boards were sealed. Also returns the
+/// ending, and the hash of the last answer, if a fleet was sunk.
 fn play(
     facts: &Facts,
+    opened_at: Timestamp,
     host: &mut Conduct,
     guest: &mut Conduct,
 ) -> (Vec<Move>, Option<(Ending, ActionHash)>) {
@@ -274,6 +348,8 @@ fn play(
     // Cells fired at and hits scored, by turn parity: [host, guest].
     let mut fired: [HashSet<&str>; 2] = Default::default();
     let mut hits = [0u32; 2];
+    // When the latest move counts as made. Never runs backwards.
+    let mut now = opened_at;
 
     for turn in 0u32.. {
         let side = (turn % 2) as usize;
@@ -312,21 +388,24 @@ fn play(
             ));
         }
         let answer = answers.first().map(|r| (*r).clone());
+        now = now.max(shot.at);
         moves.push(Move {
             shot: shot.clone(),
+            fired_at: now,
             answer: answer.clone(),
         });
 
         let Some(answer) = answer else {
             break;
         };
+        now = now.max(answer.at);
         if answer.entry.hit && fresh {
             hits[side] += 1;
             if hits[side] >= TOTAL_SHIP_CELLS {
                 let ending = Ending {
                     winner: Some(shooter),
                     reason: EndReason::FleetSunk,
-                    at: answer.at,
+                    at: now,
                 };
                 return (moves, Some((ending, answer.hash)));
             }
@@ -371,12 +450,20 @@ fn audit_answers(agent: &AgentPubKey, conduct: &mut Conduct, moves: &[Move]) {
     conduct.answers_match_board = Some(ok);
 }
 
-fn resignation(facts: &Facts, opened_at: Option<Timestamp>) -> Option<Ending> {
+/// Giving up loses the game, or cancels it if that player had not moved in it.
+///
+/// Not decided by whether both boards were sealed at the time, as that would
+/// rest on dates alone: an opponent could date their board before a cancellation
+/// to turn it into a win, or a loser could date a "cancellation" before the game.
+fn resignation(facts: &Facts, moves: &[Move]) -> Option<Ending> {
     let first = in_order(facts.resignations.iter().collect()).into_iter().next()?;
-    let started = opened_at.is_some_and(|at| at <= first.at);
+    let has_moved = moves.iter().any(|m| {
+        m.shot.author == first.author
+            || m.answer.as_ref().is_some_and(|a| a.author == first.author)
+    });
     Some(Ending {
-        winner: started.then(|| facts.opponent(&first.author)),
-        reason: if started {
+        winner: has_moved.then(|| facts.opponent(&first.author)),
+        reason: if has_moved {
             EndReason::Resigned
         } else {
             EndReason::Cancelled
@@ -385,31 +472,42 @@ fn resignation(facts: &Facts, opened_at: Option<Timestamp>) -> Option<Ending> {
     })
 }
 
-/// The earliest claim made while the opponent really did owe a move.
+/// The earliest claim made while the opponent really did owe a move, and had
+/// done so for the whole limit.
 ///
 /// A move made after the deadline but before the claim still counts: running
-/// out of time only loses the game once it is claimed. That also stops a
-/// losing player from digging up a slow move from earlier in the game.
+/// out of time only loses the game once it is claimed. A claimant who then
+/// answered that move has accepted it, so a losing player cannot dig up a slow
+/// move from earlier in the game.
 fn turn_timeout(
     facts: &Facts,
     moves: &[Move],
-    opening: Option<&ActionHash>,
+    (opening, opened_at): &(ActionHash, Timestamp),
 ) -> Option<Ending> {
+    let limit = facts.turn_limit_secs?;
     in_order(facts.claims.iter().collect())
         .into_iter()
         .find(|claim| {
-            let owed = if opening == Some(&claim.entry.since) {
-                claim.author == facts.guest
+            let since = &claim.entry.since;
+            // When the clock started, and the move that would have stopped it.
+            let (started, next) = if since == opening {
+                if claim.author != facts.guest {
+                    return false;
+                }
+                (*opened_at, moves.first())
             } else {
-                moves
+                let Some(i) = moves
                     .iter()
-                    .any(|m| m.shot.hash == claim.entry.since && m.shot.author == claim.author)
+                    .position(|m| &m.shot.hash == since && m.shot.author == claim.author)
+                else {
+                    return false;
+                };
+                (moves[i].fired_at, moves.get(i + 1))
             };
-            let next = match moves.iter().position(|m| m.shot.hash == claim.entry.since) {
-                Some(i) => moves.get(i + 1),
-                None => moves.first(),
-            };
-            owed && next.is_none_or(|m| m.shot.at >= claim.at)
+            let still_owed =
+                next.is_none_or(|m| m.answer.is_none() && m.fired_at >= claim.at);
+            let resigned = facts.resignations.iter().any(|r| r.author == claim.author);
+            still_owed && !resigned && claim.at >= after(started, limit)
         })
         .map(|claim| Ending {
             winner: Some(claim.author.clone()),
@@ -454,6 +552,9 @@ mod tests {
             t.commit(HOST, &fleet(), 1);
             t.commit(GUEST, &fleet(), 2);
             t
+        }
+        fn wait(&mut self, secs: u32) {
+            self.now += i64::from(secs);
         }
         fn fact<T>(&mut self, who: u8, entry: T) -> Fact<T> {
             self.now += 1;
@@ -654,8 +755,15 @@ mod tests {
     #[test]
     fn resigning_loses_once_started_and_cancels_before() {
         let mut t = Table::started();
+        t.turn(0, "A0");
         t.resign(HOST);
         assert_eq!(t.outcome(), won(GUEST, EndReason::Resigned));
+
+        // Sealing a board is not a move yet, and nor is being fired at.
+        let mut t = Table::started();
+        t.fire(0, "A0");
+        t.resign(GUEST);
+        assert_eq!(t.outcome(), Some((None, EndReason::Cancelled)));
 
         let mut t = Table::new();
         t.commit(HOST, &fleet(), 1);
@@ -671,6 +779,7 @@ mod tests {
         let mut t = Table::started();
         let shot = t.fire(0, "A0");
         assert_eq!(replay(&t.facts).clock.unwrap().0, shot);
+        t.wait(60);
         t.claim(HOST, &shot);
         assert_eq!(t.outcome(), won(HOST, EndReason::TurnTimeout));
 
@@ -678,6 +787,7 @@ mod tests {
         let mut t = Table::started();
         let shot = t.fire(0, "A0");
         t.answer(0, &shot, Some(ShipType::Carrier));
+        t.wait(60);
         t.claim(HOST, &shot);
         assert_eq!(t.outcome(), won(HOST, EndReason::TurnTimeout));
         // Moving after the claim does not undo it.
@@ -690,9 +800,10 @@ mod tests {
         let mut t = Table::started();
         let shot = t.fire(0, "A0");
         t.answer(0, &shot, Some(ShipType::Carrier));
+        t.wait(90);
         t.fire(1, "B0");
         t.claim(HOST, &shot);
-        assert_eq!(t.outcome(), None);
+        assert_eq!(t.outcome(), None, "late, but not claimed in time");
     }
 
     #[test]
@@ -700,6 +811,7 @@ mod tests {
         let mut t = Table::new();
         let early = t.commit(HOST, &fleet(), 1);
         let later = t.commit(GUEST, &fleet(), 2);
+        t.wait(60);
         t.claim(GUEST, &early);
         assert_eq!(t.outcome(), None, "the clock starts at the later board");
         t.claim(HOST, &later);
@@ -712,12 +824,17 @@ mod tests {
     fn winner_who_never_reveals_forfeits() {
         let mut t = Table::started();
         let last = t.host_sinks_fleet();
+        t.wait(REVEAL_LIMIT_SECS);
         t.claim(GUEST, &last);
         assert_eq!(t.outcome(), won(GUEST, EndReason::RevealTimeout));
+        // Opening the board after all proves the win, however late.
+        t.reveal(HOST, fleet(), 1);
+        assert_eq!(t.outcome(), won(HOST, EndReason::FleetSunk));
 
         let mut t = Table::started();
         let last = t.host_sinks_fleet();
         t.reveal(HOST, fleet(), 1);
+        t.wait(REVEAL_LIMIT_SECS);
         t.claim(GUEST, &last);
         assert_eq!(t.outcome(), won(HOST, EndReason::FleetSunk));
     }
@@ -732,5 +849,64 @@ mod tests {
         let r = replay(&t.facts);
         assert_eq!(r.moves.len(), 1);
         assert_eq!(r.ending, None);
+    }
+    #[test]
+    fn revealing_a_different_board_late_does_not_help() {
+        let mut t = Table::started();
+        let last = t.host_sinks_fleet();
+        t.wait(REVEAL_LIMIT_SECS);
+        t.claim(GUEST, &last);
+        let mut moved = fleet();
+        moved[0].row = 1;
+        t.reveal(HOST, moved, 1);
+        t.reveal(GUEST, fleet(), 2);
+        assert_eq!(t.outcome(), won(GUEST, EndReason::RuleBroken));
+    }
+
+    #[test]
+    fn claims_from_the_future_wait_their_turn() {
+        let mut t = Table::started();
+        let shot = t.fire(0, "A0");
+        let fired = Timestamp::from_micros(t.now * 1_000_000);
+        t.wait(60);
+        t.claim(HOST, &shot);
+        let seen_by = |who: u8, secs: u32| {
+            let facts = t.facts.clone().as_of(&agent(who), after(fired, secs));
+            replay(&facts).ending.map(|e| e.reason)
+        };
+        assert_eq!(seen_by(GUEST, 5), None, "the guest still has time");
+        assert_eq!(seen_by(GUEST, 61), Some(EndReason::TurnTimeout));
+        assert_eq!(seen_by(HOST, 5), Some(EndReason::TurnTimeout), "own records always count");
+    }
+
+    #[test]
+    fn a_move_dated_next_year_does_not_stop_the_clock() {
+        let mut t = Table::started();
+        t.turn(0, "A0");
+        let shot = t.fire(1, "B0");
+        t.answer(1, &shot, None);
+        let now = Timestamp::from_micros(t.now * 1_000_000);
+        let clock = |facts: &Facts| {
+            replay(&facts.clone().as_of(&agent(GUEST), now)).clock.unwrap().0
+        };
+        assert_eq!(clock(&t.facts), shot);
+        t.wait(CLOCK_SKEW_SECS / 2);
+        let skewed = t.fire(2, "A1");
+        assert_eq!(clock(&t.facts), skewed, "a clock that is a little off is fine");
+        t.facts.shots.last_mut().unwrap().at = after(now, 365 * 24 * 60 * 60);
+        assert_eq!(clock(&t.facts), shot);
+    }
+
+    #[test]
+    fn flooding_a_game_forfeits_it() {
+        let mut t = Table::started();
+        t.host_sinks_fleet();
+        t.facts.flooders.push(agent(HOST));
+        assert_eq!(t.outcome(), won(GUEST, EndReason::RuleBroken));
+
+        // Not even if the flood pushed out the flooder's own board.
+        t.facts.commitments.retain(|c| c.author != agent(HOST));
+        t.resign(HOST);
+        assert_eq!(t.outcome(), won(GUEST, EndReason::RuleBroken));
     }
 }

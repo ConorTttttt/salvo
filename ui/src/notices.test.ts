@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { InviteInbox } from './notices';
 import type { PendingInvite } from './types';
 
-const invite = (n: number): PendingInvite => ({
+const invite = (n: number, host = 100): PendingInvite => ({
   gameHash: new Uint8Array(39).fill(n),
-  host: new Uint8Array(39).fill(100),
+  host: new Uint8Array(39).fill(host),
   createdAt: n,
   turnLimitSecs: null,
 });
@@ -39,4 +39,26 @@ test('accepted and dismissed invites do not come back', () => {
   box.dismiss(invite(2).gameHash);
   assert.deepEqual(box.setFromDht([invite(1), invite(2)]), []);
   assert.deepEqual(box.list(), []);
+});
+
+test('a flood of signals from one player leaves room for others', () => {
+  const box = new InviteInbox();
+  for (let n = 1; n <= 50; n++) box.addSignalled(invite(n));
+  assert.equal(box.list().length, 3);
+  assert.equal(box.addSignalled(invite(60, 101)), true);
+  box.dismiss(invite(1).gameHash);
+  assert.equal(box.addSignalled(invite(61)), true, 'dismissing one makes room');
+});
+
+test('signals from many players are limited too', () => {
+  const box = new InviteInbox();
+  for (let n = 1; n <= 90; n++) box.addSignalled(invite(n, 100 + n));
+  assert.equal(box.list().length, 20);
+});
+
+test('one player is announced at most once a minute', () => {
+  const box = new InviteInbox();
+  assert.deepEqual(box.toAnnounce([invite(1), invite(2)], 0), [invite(1)]);
+  assert.deepEqual(box.toAnnounce([invite(3), invite(4, 101)], 59_000), [invite(4, 101)]);
+  assert.deepEqual(box.toAnnounce([invite(5)], 60_000), [invite(5)]);
 });

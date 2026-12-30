@@ -14,6 +14,7 @@ test('limits and countdowns read naturally', () => {
   assert.equal(formatRemaining(9_000), '0:09');
   assert.equal(formatRemaining(270_000), '4:30');
   assert.equal(formatRemaining(86_340_000), '23h 59m');
+  assert.equal(formatRemaining(7 * 86_400_000 - 1000), '6d 23h');
   assert.equal(formatRemaining(-5), '0:00');
 });
 

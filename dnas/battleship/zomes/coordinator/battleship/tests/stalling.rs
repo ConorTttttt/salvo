@@ -58,8 +58,8 @@ fn fleet() -> Vec<ShipPlacement> {
     FLEET.iter().enumerate().map(|(i, t)| ShipPlacement { ship_type: *t, row: 2 * i as u8, col: 0, horizontal: true }).collect()
 }
 
-/// Known limitation: with no turn limit, a player who never answers the shot
-/// that would sink their fleet leaves the game without a result.
+/// Why the app no longer offers "no time limit": a player who never answers the
+/// shot that would sink their fleet leaves such a game without a result.
 #[test]
 fn stalling_defender_freezes_a_no_limit_game() {
     let mut t = Table::new(None); // host set "No time limit"
@@ -112,4 +112,17 @@ fn answering_the_last_shot_records_the_win() {
     let (winner, reason) = t.outcome().expect("game should be over");
     assert_eq!(reason, EndReason::FleetSunk);
     assert_eq!(winner, Some(agent(HOST)), "host sank the fleet");
+}
+
+/// With a limit, the same stall loses the game.
+#[test]
+fn stalling_loses_a_timed_game() {
+    let mut t = Table::new(Some(60));
+    t.commit(HOST, &fleet(), 1);
+    t.commit(GUEST, &fleet(), 2);
+    let since = t.fire(0, "A0");
+    t.now += 60;
+    let claim = t.fact(HOST, TimeoutClaim { game_hash: hash(0), since });
+    t.facts.claims.push(claim);
+    assert_eq!(t.outcome(), Some((Some(agent(HOST)), EndReason::TurnTimeout)));
 }

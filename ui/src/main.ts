@@ -57,6 +57,7 @@ import { Party, inGameHub, type PartyMember } from './game-hub';
 import { InviteInbox } from './notices';
 import {
   DEFAULT_TURN_LIMIT,
+  LONGEST_TURN_LIMIT,
   TURN_LIMITS,
   clockView,
   endingText,
@@ -1168,6 +1169,11 @@ function shouldAutoReveal(state: GameState, iRevealed: boolean): boolean {
   return state.status === 'reveal' && !iRevealed && state.endedBy !== 'turnTimeout';
 }
 
+/** Like `sameAgent`, except that nobody winning twice is the same result. */
+function sameResult(a: AgentPubKey | null, b: AgentPubKey | null): boolean {
+  return (!a && !b) || sameAgent(a, b);
+}
+
 /** Back to the lobby. The game carries on, and can be reopened from history. */
 function leaveGame(): void {
   game = null;
@@ -1288,16 +1294,28 @@ async function refresh(): Promise<void> {
 
     if (game !== g) return;
 
-    if (g.state.endedBy && before && !before.endedBy) {
-      const text = endingText(g.state.endedBy, g.iWon);
+    // Reveal first: if the opponent has claimed that we never did, this wins the
+    // game back, and there is no defeat to announce.
+    if (g.board && shouldAutoReveal(g.state, g.iRevealed)) {
+      try {
+        await client.revealBoard(g.gameHash, g.board.ships, g.board.salt);
+        log('Your board was revealed for the audit', 'system');
+        g.state = await client.getGameState(g.gameHash);
+      } catch (e) {
+        log(`Could not reveal your board yet: ${cleanError(e)}`, 'system');
+      }
+      if (game !== g) return;
+    }
+    // A late record can still change the result, so announce that as well.
+    const { endedBy, winner } = g.state;
+    if (endedBy && before && (before.endedBy !== endedBy || !sameResult(before.winner, winner))) {
+      const text = endingText(endedBy, g.iWon);
       log(text, 'system');
       toast(text, g.iWon ? 'success' : 'info');
-    }
-    if (g.board && shouldAutoReveal(g.state, g.iRevealed)) {
-      await client.revealBoard(g.gameHash, g.board.ships, g.board.salt);
-      log('Your board was revealed for the audit', 'system');
-      g.state = await client.getGameState(g.gameHash);
-      if (game !== g) return;
+    } else if (!endedBy && before?.endedBy) {
+      const text = 'The game goes on — a move made in time arrived late';
+      log(text, 'system');
+      toast(text, 'info');
     }
 
     party?.reportResult(g.state);
@@ -1362,13 +1380,13 @@ async function enterGame(gameHash: ActionHash): Promise<void> {
 
 const TURN_LIMIT_KEY = 'battleship:turnLimit';
 
-function chosenTurnLimit(): number | null {
-  return el.turnLimit.value === '' ? null : Number(el.turnLimit.value);
+function chosenTurnLimit(): number {
+  return Number(el.turnLimit.value);
 }
 
 function initTurnLimit(): void {
   el.turnLimit.replaceChildren(
-    ...TURN_LIMITS.map((secs) => new Option(formatLimit(secs), secs === null ? '' : String(secs))),
+    ...TURN_LIMITS.map((secs) => new Option(formatLimit(secs), String(secs))),
   );
   let saved: string | null = null;
   try {
@@ -1390,7 +1408,7 @@ function initTurnLimit(): void {
 /** Create a game invite for `guest` and open it. */
 async function inviteAgent(
   guest: AgentPubKey,
-  turnLimitSecs: number | null = chosenTurnLimit(),
+  turnLimitSecs: number = chosenTurnLimit(),
 ): Promise<void> {
   try {
     const gameHash = await client.createGameInvite(guest, turnLimitSecs);
@@ -1423,7 +1441,7 @@ el.invite.addEventListener('click', () => {
 el.rematch.addEventListener('click', async () => {
   const opponent = game?.opponent;
   if (!opponent) return;
-  const turnLimitSecs = game?.state?.turnLimitSecs ?? null;
+  const turnLimitSecs = game?.state?.turnLimitSecs ?? LONGEST_TURN_LIMIT;
   // If they have already asked, join theirs rather than starting a second game.
   const theirs = rematchInvite();
 
@@ -1456,7 +1474,8 @@ async function resign(question: string, confirm: string): Promise<void> {
 }
 
 el.resign.addEventListener('click', () => {
-  void resign('Resign this game? Your opponent wins.', 'Resign');
+  if (game?.iHaveMoved) void resign('Resign this game? Your opponent wins.', 'Resign');
+  else void resign('Cancel this game for both players? Nobody wins.', 'Cancel game');
 });
 el.cancelGame.addEventListener('click', () => {
   void resign('Cancel this game for both players?', 'Cancel game');
@@ -1851,8 +1870,9 @@ function inviteText(invite: PendingInvite): string {
 
 function announceInvites(invites: PendingInvite[]): void {
   if (invites.length === 0) return;
-  playTurnStart();
-  for (const invite of invites) {
+  const news = inbox.toAnnounce(invites);
+  if (news.length > 0) playTurnStart();
+  for (const invite of news) {
     log(inviteText(invite), 'system');
     party?.notify('Salvo', inviteText(invite));
   }
@@ -2164,7 +2184,6 @@ async function renderHistory(): Promise<void> {
   if (run !== historyRun) return; // a newer read has started
 
   states.sort((a, b) => b.s.createdAt - a.s.createdAt);
-  for (const { s } of states) party?.reportResult(s);
 
   // Finish off games that ended while they were not on screen.
   for (const { h, s } of states) {
@@ -2172,6 +2191,8 @@ async function renderHistory(): Promise<void> {
     const board = shouldAutoReveal(s, iRevealed) ? loadBoard(h) : null;
     // Refused if `refresh` got there first; nothing more to do then.
     if (board) void client.revealBoard(h, board.ships, board.salt).catch(() => {});
+    // Revealing can overturn a claim that we never did, so report it after that.
+    if (!board || s.endedBy !== 'revealTimeout') party?.reportResult(s);
   }
 
   if (states.length === 0) {
@@ -2279,6 +2300,16 @@ function syncThemeGlyph(): void {
   );
 }
 
+/** Repeat every 6 seconds, skipping a turn while the last one is still running. */
+function poll(task: () => Promise<void>): void {
+  let busy = false;
+  setInterval(() => {
+    if (busy) return;
+    busy = true;
+    void task().finally(() => (busy = false));
+  }, 6000);
+}
+
 async function main(): Promise<void> {
   syncSoundButton();
   el.soundToggle.addEventListener('click', () => {
@@ -2343,15 +2374,15 @@ async function main(): Promise<void> {
   log('Connected — source chain is local; peers sync in the background', 'system');
 
   setInterval(renderClock, 1000);
-  setInterval(() => void pollPeers(), 6000);
-  setInterval(() => void refresh(), 6000);
-  setInterval(() => void pollInvites(), 6000);
-  setInterval(() => void pollReady(), 6000);
-  setInterval(() => void pollParty(), 6000);
+  poll(pollPeers);
+  poll(refresh);
+  poll(pollInvites);
+  poll(pollReady);
+  poll(pollParty);
   // So a player waiting in the lobby sees when it is their turn.
-  setInterval(() => {
-    if (!game) void renderHistory();
-  }, 6000);
+  poll(async () => {
+    if (!game) await renderHistory();
+  });
 }
 
 void main().catch((e) => {
