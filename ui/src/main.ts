@@ -1300,6 +1300,8 @@ async function refresh(): Promise<void> {
       if (game !== g) return;
     }
 
+    party?.reportResult(g.state);
+
     // Once boards are open, fetch the opponent's fleet so it can be drawn,
     // and run the audit. Before the reveal there is nothing to fetch.
     if (g.state.status === 'reveal' || g.state.status === 'complete') {
@@ -2162,6 +2164,7 @@ async function renderHistory(): Promise<void> {
   if (run !== historyRun) return; // a newer read has started
 
   states.sort((a, b) => b.s.createdAt - a.s.createdAt);
+  for (const { s } of states) party?.reportResult(s);
 
   // Finish off games that ended while they were not on screen.
   for (const { h, s } of states) {
