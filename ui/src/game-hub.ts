@@ -13,6 +13,8 @@ import {
   type AppClient,
 } from '@holochain/client';
 
+import type { GameState } from './types';
+
 interface Profile {
   nickname: string;
 }
@@ -34,6 +36,16 @@ interface HostServices {
   appletParticipants(): Promise<AgentPubKey[]>;
   onPeerStatusUpdate(callback: (statuses: PeerStatuses) => void): () => void;
   notifyFrame(notifications: HostNotification[]): Promise<unknown>;
+  /** Missing in hosts without a match history. */
+  reportMatch?(result: MatchResult): Promise<void>;
+}
+
+interface MatchResult {
+  matchId: string;
+  /** 1 is the best place. */
+  players: { agent: AgentPubKey; place: number }[];
+  /** Milliseconds since the epoch. */
+  startedAt: number;
 }
 
 interface HostNotification {
@@ -94,8 +106,33 @@ export function isOnline(
   return !!status && status.status !== 'offline' && now - status.lastSeen < ONLINE_FOR_MS;
 }
 
+/**
+ * What the host should know about a game: who won, once that is settled. A player who
+ * sank the fleet still has to open their own board, and forfeits otherwise. A game that
+ * was called off, or that both players spoiled, has no result.
+ */
+export function matchResult(state: GameState): MatchResult | undefined {
+  const { host, guest, winner, endedBy } = state;
+  if (!winner) return undefined;
+  const hostWon = encodeHashToBase64(winner) === encodeHashToBase64(host);
+  const winnerRevealed = hostWon ? state.hostRevealed : state.guestRevealed;
+  if (endedBy === 'fleetSunk' && !winnerRevealed) return undefined;
+  return {
+    matchId: encodeHashToBase64(state.gameHash),
+    players: [
+      { agent: host, place: hostWon ? 1 : 2 },
+      { agent: guest, place: hostWon ? 2 : 1 },
+    ],
+    startedAt: Math.floor(state.createdAt / 1000),
+  };
+}
+
+const REPORT_AGAIN_AFTER_MS = 60_000;
+
 export class Party {
   private statuses: PeerStatuses | undefined;
+  /** The results that the host has, or was given lately, by game. */
+  private readonly reported = new Map<string, { winner: string; retryAt: number }>();
 
   private constructor(
     private readonly services: HostServices,
@@ -144,6 +181,22 @@ export class Party {
     } catch {
       /* not synced yet; the next read tries again */
     }
+  }
+
+  /** Adds a game that is over to the player's match history. Safe to call repeatedly. */
+  reportResult(state: GameState): void {
+    const result = this.services.reportMatch && matchResult(state);
+    if (!result) return;
+    const { matchId } = result;
+    const winner = encodeHashToBase64(state.winner!);
+    const last = this.reported.get(matchId);
+    if (last?.winner === winner && Date.now() < last.retryAt) return;
+    this.reported.set(matchId, { winner, retryAt: Infinity });
+    // The host knows the game only once its store has loaded.
+    this.services.reportMatch!(result).catch((e) => {
+      console.warn('Game Hub did not take the result', e);
+      this.reported.set(matchId, { winner, retryAt: Date.now() + REPORT_AGAIN_AFTER_MS });
+    });
   }
 
   /** Reaches a player who is looking at another page of Game Hub. */

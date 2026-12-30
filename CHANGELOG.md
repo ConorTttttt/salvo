@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.0-alpha.3
+
+- Inside Game Hub, finished games are added to the match history of both players
+
 ## 1.0.0-alpha.2
 
 - Runs inside Game Hub: the lobby lists the members of your party by name, and
