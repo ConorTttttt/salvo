@@ -1,12 +1,13 @@
 {
   "name": "salvo-ui",
-  "version": "1.0.0-alpha.3",
+  "version": "1.0.0-alpha.4",
   "license": "CAL-1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --clearScreen false",
     "build": "tsc --noEmit && vite build",
+    "build:practice": "tsc --noEmit && vite build --config vite.practice.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "esbuild src/*.test.ts --bundle --platform=node --format=cjs --out-extension:.js=.cjs --outdir=.test-build --log-level=warning && node --test .test-build/*.cjs",
     "preview": "vite preview",

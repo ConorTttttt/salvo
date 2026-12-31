@@ -16,7 +16,7 @@ jobs:
         with:
           name: holochain-ci
       - run: nix develop -c ./pack-webhapp.sh
-      - run: nix develop -c bash -c 'cd ui && npm test && npm audit --omit=dev'
+      - run: nix develop -c bash -c 'cd ui && npm test && npm run build:practice && npm audit --omit=dev'
       - run: nix develop -c cargo test -p battleship --lib
       - name: Full game between two conductors
         run: nix develop -c ./smoke-test.sh

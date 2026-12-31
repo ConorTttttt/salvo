@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0-alpha.4
+
+- Practice against the computer, from the lobby or without joining a party.
+  Practice games stay out of your match history and rating
+
 ## 1.0.0-alpha.3
 
 - Inside Game Hub, finished games are added to the match history of both players

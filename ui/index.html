@@ -18,7 +18,13 @@
       // Apply the theme before first paint so there is no flash of the wrong palette.
       // Must match `src/theme.ts` exactly.
       try {
-        var t = localStorage.getItem("battleship:theme");
+        var t = null;
+        try {
+          t = localStorage.getItem("battleship:theme");
+        } catch (_) {} // refused in a sandboxed frame
+        if (t !== "light" && t !== "dark") {
+          t = new URLSearchParams(location.search).get("theme");
+        }
         if (t !== "light" && t !== "dark") {
           t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
         }
@@ -90,6 +96,9 @@
               Invite a peer by their Holochain agent key, or paste a game hash to join an active match.
             </p>
           </div>
+          <button id="practice" class="secondary" type="button" data-testid="practice">
+            Practice against the computer
+          </button>
         </div>
         <div class="empty-hero" id="lobby-hero">
           <strong>No active deployments</strong>
@@ -193,7 +202,7 @@
           </div>
           <div class="setup-controls-card">
             <h4>Fleet Orders</h4>
-            <p class="muted small">
+            <p class="muted small" id="setup-privacy">
               Only the SHA-256 commitment hash of your layout is published to the DHT. Your coordinates stay private in this browser until post-game reveal.
             </p>
             <div class="setup-actions">

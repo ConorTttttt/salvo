@@ -116,6 +116,27 @@ and the network would never converge. So:
   won. Every honest peer replays the same records, so a modified coordinator
   only fools itself.
 
+## Practice against the computer
+
+`ui/src/practice.ts` stands in for the zome during one game, so the screens work as
+they do against a person. It runs in the page: nothing is written to the DHT, and a
+practice game never reaches Game Hub's match history. The computer (`computer.ts`)
+sees only its own shots and the answers to them.
+
+The lobby has a button for it. `npm run build:practice` also builds
+`ui/dist-practice/index.html`, one file that needs no conductor and works in a
+sandboxed frame without storage. Game Hub shows it to a player who waits for an
+opponent. The same page opens from the normal UI with `?practice`, and `&theme=dark`
+or `&theme=light`. It exchanges window messages of `type: 'salvo-practice'`:
+
+| `event` | Direction | Meaning |
+| --- | --- | --- |
+| `ready`, `started` | to the parent | The page has loaded; the player locked in a board. |
+| `finished` | to the parent | The game is over; `won` is true or false. |
+| `exit` | to the parent | The player pressed "Leave practice". The parent closes the frame. |
+| `match-found` | from the parent | Shows a banner, with `opponent` as the name if given. |
+| `theme` | from the parent | `theme` is `light` or `dark`. |
+
 ## Build and test
 
 Everything runs inside the holonix shell.
