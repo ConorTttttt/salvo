@@ -57,6 +57,7 @@ import { PracticeGame } from './practice';
 import { isEmbedded, isPracticePage, listenToParent, tellParent } from './practice-page';
 import { Party, inGameHub, type PartyMember } from './game-hub';
 import { InviteInbox } from './notices';
+import { QUICK_MATCH_TURN_LIMIT, QuickMatchPlayer } from './quick-match';
 import {
   DEFAULT_TURN_LIMIT,
   TURN_LIMITS,
@@ -280,6 +281,8 @@ function short(hash: Uint8Array): string {
 let client: BattleshipClient;
 /** Set when the game runs inside Game Hub. */
 let party: Party | null = null;
+/** Set when Game Hub arranges matches. */
+let quickMatch: QuickMatchPlayer | null = null;
 let game: LocalGame | null = null;
 /** Set while the game on screen is one against the computer. */
 let practice: PracticeGame | null = null;
@@ -1037,7 +1040,9 @@ function render(): void {
   el.resign.classList.toggle('hidden', state?.status !== 'inProgress');
   el.leavePlay.classList.toggle('hidden', finished);
   renderClock();
-  el.rematch.classList.toggle('hidden', !finished || !game.opponent);
+  // After an arranged match, Game Hub offers the rematch.
+  const arranged = !!quickMatch?.task && !practice;
+  el.rematch.classList.toggle('hidden', !finished || !game.opponent || arranged);
   const asked = rematchInvite();
   el.rematch.disabled = !!asked && joining.has(encodeHashToBase64(asked.gameHash));
   el.rematch.textContent = el.rematch.disabled
@@ -2162,6 +2167,64 @@ el.readyToggle.addEventListener('click', async () => {
 });
 
 // ---------------------------------------------------------------------------
+// Matches arranged by Game Hub
+// ---------------------------------------------------------------------------
+
+const QUICK_MATCH_KEY = 'battleship:quickMatch';
+
+function startQuickMatch(host: Party): void {
+  const onScreen = (hash: ActionHash): boolean =>
+    !!game && encodeHashToBase64(game.gameHash) === encodeHashToBase64(hash);
+
+  const player = new QuickMatchPlayer({
+    ask: (finished) => host.quickMatch(finished),
+    open: (opponent) => client.createGameInvite(opponent, QUICK_MATCH_TURN_LIMIT),
+    invites: async () => {
+      await pollInvites();
+      return inbox.list();
+    },
+    join: async (hash) => {
+      await joinByHash(hash);
+      return onScreen(hash);
+    },
+    show: async (hash) => {
+      if (!onScreen(hash)) await enterGame(hash);
+    },
+    state: (hash) => client.getGameState(hash),
+    load: () => {
+      try {
+        return JSON.parse(localStorage.getItem(QUICK_MATCH_KEY) ?? '{}') as Record<number, string>;
+      } catch {
+        return {};
+      }
+    },
+    save: (games) => {
+      try {
+        localStorage.setItem(QUICK_MATCH_KEY, JSON.stringify(games));
+      } catch {
+        /* private mode: only a reload would open the game again */
+      }
+    },
+    decode: decodeHashFromBase64,
+  });
+  quickMatch = player;
+
+  const tick = async (): Promise<void> => {
+    try {
+      await player.tick();
+    } catch (e) {
+      log(`The arranged match is not ready yet: ${cleanError(e)}`, 'system');
+    }
+    if (player.task && !game) {
+      const who = friendName(player.task.opponent) ?? 'your opponent';
+      el.lobbyIntro.textContent = `Your match with ${who} starts in a moment.`;
+    }
+  };
+  void tick();
+  setInterval(() => void tick(), 2000);
+}
+
+// ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
 
@@ -2459,6 +2522,7 @@ async function main(): Promise<void> {
   void pollReady();
   log('Connected — source chain is local; peers sync in the background', 'system');
 
+  if (party) startQuickMatch(party);
   setInterval(renderClock, 1000);
   setInterval(() => void pollPeers(), 6000);
   setInterval(() => void refresh(), 6000);

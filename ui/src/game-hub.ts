@@ -13,6 +13,7 @@ import {
   type AppClient,
 } from '@holochain/client';
 
+import type { QuickMatchTask } from './quick-match';
 import type { GameState } from './types';
 
 interface Profile {
@@ -38,6 +39,8 @@ interface HostServices {
   notifyFrame(notifications: HostNotification[]): Promise<unknown>;
   /** Missing in hosts without a match history. */
   reportMatch?(result: MatchResult): Promise<void>;
+  /** Missing in hosts that do not arrange matches. */
+  quickMatch?(finished: number): Promise<QuickMatchTask | null>;
 }
 
 interface MatchResult {
@@ -197,6 +200,11 @@ export class Party {
       console.warn('Game Hub did not take the result', e);
       this.reported.set(matchId, { winner, retryAt: Date.now() + REPORT_AGAIN_AFTER_MS });
     });
+  }
+
+  /** The match that Game Hub arranged in this party, if any. */
+  async quickMatch(finished: number): Promise<QuickMatchTask | null> {
+    return (await this.services.quickMatch?.(finished)) ?? null;
   }
 
   /** Reaches a player who is looking at another page of Game Hub. */

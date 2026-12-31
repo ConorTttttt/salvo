@@ -2,6 +2,7 @@
 
 ## 1.0.0-alpha.4
 
+- Starts by itself when Game Hub has found you an opponent with Play now
 - Practice against the computer, from the lobby or without joining a party.
   Practice games stay out of your match history and rating
 
