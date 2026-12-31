@@ -99,6 +99,8 @@ export class PracticeGame implements GameRules {
   async resignGame(): Promise<ActionHash> {
     this.ending ??= { by: 'resigned', winner: this.computer };
     this.stop();
+    // Settle a shot in the air, or it would show as awaiting an answer for good.
+    for (const shot of this.myShots) this.answer(shot, this.computerFleet);
     return this.gameHash;
   }
 

@@ -133,7 +133,9 @@ test('the computer goes quiet once the player resigns or leaves', async () => {
   await game.resignGame();
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(signals.length, 0);
-  assert.equal((await game.getGameState()).endedBy, 'resigned');
+  const state = await game.getGameState();
+  assert.equal(state.endedBy, 'resigned');
+  assert.notEqual(state.hostShots[0].hit, null);
 });
 
 test('only a marked message counts as a match', () => {
