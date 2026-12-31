@@ -21,6 +21,8 @@ function picked(): Theme | null {
 function initial(): Theme {
   const stored = picked();
   if (stored) return stored;
+  const asked = new URLSearchParams(location.search).get('theme');
+  if (asked === 'light' || asked === 'dark') return asked;
   return typeof matchMedia === 'function' &&
     matchMedia('(prefers-color-scheme: light)').matches
     ? 'light'
@@ -50,6 +52,12 @@ export function followHostTheme(onChange: () => void): void {
 
 function apply(t: Theme): void {
   document.documentElement.dataset.theme = t;
+}
+
+/** Take the theme of the page around this one, without remembering it as the player's choice. */
+export function useTheme(t: Theme): void {
+  current = t;
+  apply(t);
 }
 
 /** Call once before first render so there is no flash of the wrong theme. */

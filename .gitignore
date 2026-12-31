@@ -16,3 +16,4 @@ sweep.timestamp
 
 electron/.kangaroo/
 electron/dist/
+ui/dist-practice/

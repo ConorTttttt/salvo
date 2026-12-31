@@ -35,7 +35,7 @@ import {
 } from './holochain-client';
 import { LocalGame, sameAgent, type SecretBoard } from './game-state';
 import { cellAt, drawBoard } from './board-canvas';
-import { followHostTheme, initTheme, toggleTheme, getTheme } from './theme';
+import { followHostTheme, initTheme, toggleTheme, getTheme, useTheme } from './theme';
 import { toast, cleanError } from './toast';
 import {
   agentBadge,
@@ -53,8 +53,11 @@ import {
   removeFriend,
   setFriend,
 } from './friends';
+import { PracticeGame } from './practice';
+import { isEmbedded, isPracticePage, listenToParent, tellParent } from './practice-page';
 import { Party, inGameHub, type PartyMember } from './game-hub';
 import { InviteInbox } from './notices';
+import { QUICK_MATCH_TURN_LIMIT, QuickMatchPlayer } from './quick-match';
 import {
   DEFAULT_TURN_LIMIT,
   TURN_LIMITS,
@@ -125,6 +128,7 @@ const el = {
   themeToggle: $<HTMLButtonElement>('theme-toggle'),
   selfBadge: $<HTMLSpanElement>('self-badge'),
   lobby: $<HTMLElement>('lobby'),
+  practice: $<HTMLButtonElement>('practice'),
   notices: $<HTMLElement>('notices'),
   lobbyIntro: $<HTMLParagraphElement>('lobby-intro'),
   partyPanel: $<HTMLElement>('party-panel'),
@@ -157,6 +161,7 @@ const el = {
   commit: $<HTMLButtonElement>('commit'),
   cancelGame: $<HTMLButtonElement>('cancel-game'),
   leaveSetup: $<HTMLButtonElement>('leave-setup'),
+  setupPrivacy: $<HTMLParagraphElement>('setup-privacy'),
   setupHint: $<HTMLSpanElement>('setup-hint'),
   play: $<HTMLElement>('play'),
   playTitle: $<HTMLHeadingElement>('play-title'),
@@ -276,7 +281,14 @@ function short(hash: Uint8Array): string {
 let client: BattleshipClient;
 /** Set when the game runs inside Game Hub. */
 let party: Party | null = null;
+/** Set when Game Hub arranges matches. */
+let quickMatch: QuickMatchPlayer | null = null;
 let game: LocalGame | null = null;
+/** Set while the game on screen is one against the computer. */
+let practice: PracticeGame | null = null;
+/** This page offers practice and nothing else, and has no conductor. */
+const practiceOnly = isPracticePage();
+const PRIVACY_TEXT = el.setupPrivacy.textContent;
 /** Fleet being arranged during setup, before it is locked in. */
 let draftFleet: ShipPlacement[] = randomFleet();
 /** The ship currently picked up and following the pointer, if any. */
@@ -405,6 +417,10 @@ function shuffleDraft(): void {
 // ---------------------------------------------------------------------------
 // Rendering helpers
 // ---------------------------------------------------------------------------
+
+function opponentName(opponent: AgentPubKey): string {
+  return practice ? 'Computer' : friendName(opponent) ?? 'Opponent';
+}
 
 function finishedPhase(): boolean {
   return game?.phase === 'reveal' || game?.phase === 'complete';
@@ -596,7 +612,9 @@ function renderTurnBanner(): void {
       title += ` — ${turns} turn${turns === 1 ? '' : 's'} played`;
     }
     if (game.phase === 'complete') {
-      subtitle = lastVerification?.verified
+      subtitle = practice
+        ? 'Practice game — it does not count towards your record'
+        : lastVerification?.verified
         ? 'Both fleets revealed and cryptographically verified'
         : 'Both fleets revealed';
     } else if (!game.iRevealed && game.board) {
@@ -662,6 +680,7 @@ function renderPostGameSummary(myShips: ShipPlacement[]): void {
   el.postgameSummary.classList.toggle('hidden', !finished);
   if (!finished || !game) return;
 
+  el.verifyBadge.classList.toggle('hidden', !!practice);
   const v = lastVerification;
   const oppV = v ? (game.amHost ? v.guest : v.host) : null;
   const myV = v ? (game.amHost ? v.host : v.guest) : null;
@@ -709,7 +728,7 @@ function renderPostGameSummary(myShips: ShipPlacement[]): void {
     badgeTooltip = 'Waiting for reveal entry to verify against original SHA-256 commitment.';
   }
 
-  el.verifyBadge.className = `verify-badge ${badgeState}`;
+  el.verifyBadge.className = `verify-badge ${badgeState}${practice ? ' hidden' : ''}`;
   el.verifyBadge.title = badgeTooltip;
   el.verifyBadge.dataset.status = badgeState;
 
@@ -741,9 +760,7 @@ function renderPostGameSummary(myShips: ShipPlacement[]): void {
     nextTurn: game.state?.nextTurn ?? 0,
   });
 
-  const oppName = game.opponent
-    ? friendName(game.opponent) ?? 'Opponent'
-    : 'Opponent';
+  const oppName = game.opponent ? opponentName(game.opponent) : 'Opponent';
 
   const buildStatBlock = (
     who: string,
@@ -908,21 +925,29 @@ function render(): void {
   const state = game.state;
   const { text: sText, tone: sTone } = statusPill();
   if (inSetup) {
-    const chip = copyChip(encodeHashToBase64(game.gameHash), `game ${short(game.gameHash)}`);
-    chip.classList.add('tiny');
-    el.setupStatus.replaceChildren(
-      pill(sText, sTone),
-      pill(formatLimit(state?.turnLimitSecs ?? null)),
-      chip,
-    );
+    if (practice) {
+      el.setupStatus.replaceChildren(pill(sText, sTone));
+    } else {
+      const chip = copyChip(encodeHashToBase64(game.gameHash), `game ${short(game.gameHash)}`);
+      chip.classList.add('tiny');
+      el.setupStatus.replaceChildren(
+        pill(sText, sTone),
+        pill(formatLimit(state?.turnLimitSecs ?? null)),
+        chip,
+      );
+    }
   } else {
     el.setupStatus.replaceChildren();
   }
 
+  el.setupPrivacy.textContent = practice
+    ? 'The computer cannot see where you place your ships.'
+    : PRIVACY_TEXT;
+  el.cancelGame.classList.toggle('hidden', !!practice);
   renderOpponentLine();
   const finished = finishedPhase();
   el.playTitle.textContent = finished
-    ? 'Reveal & Verification'
+    ? practice ? 'Practice over' : 'Reveal & Verification'
     : 'Combat Sector';
 
   if (inSetup) {
@@ -950,7 +975,10 @@ function render(): void {
         : 'Your sealed board is not on this device, so you cannot play it. Cancel the game to start again.'
       : carrying
         ? `Placing ${SHIP_LABELS[carrying]} — click to drop, press R to rotate`
-        : problem ?? 'Arrange vessels, then lock in your board commitment';
+        : problem ??
+          (practice
+            ? 'Arrange your ships, then lock in your board'
+            : 'Arrange vessels, then lock in your board commitment');
   }
 
   const targetInteractive = game.phase === 'myTurn';
@@ -1008,19 +1036,29 @@ function render(): void {
     !game.iRevealed &&
     !!game.board;
   el.reveal.classList.toggle('hidden', !canReveal);
-  el.verify.classList.toggle('hidden', !finished);
+  el.verify.classList.toggle('hidden', !finished || !!practice);
   el.resign.classList.toggle('hidden', state?.status !== 'inProgress');
   el.leavePlay.classList.toggle('hidden', finished);
   renderClock();
-  el.rematch.classList.toggle('hidden', !finished || !game.opponent);
+  // After an arranged match, Game Hub offers the rematch.
+  const arranged = !!quickMatch?.task && !practice;
+  el.rematch.classList.toggle('hidden', !finished || !game.opponent || arranged);
   const asked = rematchInvite();
   el.rematch.disabled = !!asked && joining.has(encodeHashToBase64(asked.gameHash));
   el.rematch.textContent = el.rematch.disabled
     ? 'Joining…'
     : asked
       ? 'Accept rematch'
-      : 'Rematch';
+      : practice
+        ? 'Play again'
+        : 'Rematch';
   el.newGame.classList.toggle('hidden', !finished);
+  if (practiceOnly) {
+    for (const button of [el.leaveSetup, el.leavePlay, el.newGame]) {
+      button.textContent = 'Leave practice';
+      if (!isEmbedded()) button.classList.add('hidden');
+    }
+  }
 
   renderVerification();
   syncActivityCollapse();
@@ -1056,6 +1094,8 @@ function statusPill(): { text: string; tone: Tone } {
 function renderHeaderContext(): void {
   if (!game) {
     el.rolePills.textContent = 'Lobby';
+  } else if (practice) {
+    el.rolePills.textContent = 'Practice';
   } else if (game.state) {
     el.rolePills.textContent = game.amHost ? 'Host' : 'Guest';
   } else {
@@ -1070,7 +1110,7 @@ function renderOpponentLine(): void {
   // `render` runs many times a second while a shot is pending. Replacing the
   // buttons that often would swallow clicks on them, so only do it on change.
   const shown = game?.state ? game.opponent : null;
-  const key = shown ? `${encodeHashToBase64(shown)}|${friendName(shown) ?? ''}` : '';
+  const key = shown ? `${encodeHashToBase64(shown)}|${opponentName(shown)}` : '';
   if (key === opponentLineKey) return;
   opponentLineKey = key;
   if (!game || !game.state) {
@@ -1079,7 +1119,10 @@ function renderOpponentLine(): void {
   }
   const opp = game.opponent;
   const parts: (HTMLElement | string)[] = ['vs'];
-  if (opp) {
+  if (opp && practice) {
+    // An element of its own, so that the line keeps its gap.
+    parts.push(Object.assign(document.createElement('span'), { textContent: opponentName(opp) }));
+  } else if (opp) {
     parts.push(agentBadge(opp, { size: 18, name: friendName(opp) ?? 'Opponent' }));
     parts.push(friendStar(opp, friendDeps, () => render()));
   }
@@ -1168,8 +1211,16 @@ function shouldAutoReveal(state: GameState, iRevealed: boolean): boolean {
   return state.status === 'reveal' && !iRevealed && state.endedBy !== 'turnTimeout';
 }
 
-/** Back to the lobby. The game carries on, and can be reopened from history. */
+/**
+ * Back to the lobby. The game carries on, and can be reopened from history,
+ * except that a practice game is over.
+ */
 function leaveGame(): void {
+  if (practiceOnly) {
+    tellParent({ event: 'exit' });
+    return;
+  }
+  stopPractice();
   game = null;
   hover = null;
   carrying = null;
@@ -1186,6 +1237,11 @@ function leaveGame(): void {
   void renderHistory();
   void pollReady();
   render();
+}
+
+function stopPractice(): void {
+  practice?.stop();
+  practice = null;
 }
 
 /** A board is on its way to being sealed, so it must not be rearranged. */
@@ -1234,7 +1290,7 @@ async function refresh(): Promise<void> {
   refreshing = true;
   try {
     const before = g.state;
-    g.state = await client.getGameState(g.gameHash);
+    g.state = await g.rules.getGameState(g.gameHash);
     if (game !== g) return;
     if (g.state.status === 'cancelled') {
       toast('Game cancelled', 'info');
@@ -1245,8 +1301,8 @@ async function refresh(): Promise<void> {
     // Answer any shot fired at us, honestly, from the local board.
     const pending = g.unansweredIncoming();
     if (pending && g.board && g.state.status === 'inProgress') {
-      await client.answerShotWithBoard(pending.shotHash, g.board.ships);
-      g.state = await client.getGameState(g.gameHash);
+      await g.rules.answerShotWithBoard(pending.shotHash, g.board.ships);
+      g.state = await g.rules.getGameState(g.gameHash);
       const answered = g.theirShots.find(
         (s) => s.coordinate === pending.coordinate,
       );
@@ -1292,27 +1348,30 @@ async function refresh(): Promise<void> {
       const text = endingText(g.state.endedBy, g.iWon);
       log(text, 'system');
       toast(text, g.iWon ? 'success' : 'info');
+      if (practiceOnly) tellParent({ event: 'finished', won: g.iWon });
     }
     if (g.board && shouldAutoReveal(g.state, g.iRevealed)) {
-      await client.revealBoard(g.gameHash, g.board.ships, g.board.salt);
+      await g.rules.revealBoard(g.gameHash, g.board.ships, g.board.salt);
       log('Your board was revealed for the audit', 'system');
-      g.state = await client.getGameState(g.gameHash);
+      g.state = await g.rules.getGameState(g.gameHash);
       if (game !== g) return;
     }
 
-    party?.reportResult(g.state);
+    if (!practice) party?.reportResult(g.state);
 
     // Once boards are open, fetch the opponent's fleet so it can be drawn,
     // and run the audit. Before the reveal there is nothing to fetch.
     if (g.state.status === 'reveal' || g.state.status === 'complete') {
       const opponent = g.opponent;
       if (opponent && opponentFleet.length === 0) {
-        const reveals = await client.getReveals(g.gameHash);
+        const reveals = await g.rules.getReveals(g.gameHash);
         if (game !== g) return;
         const theirs = reveals.find((r) => sameAgent(r.agent, opponent));
         if (theirs) {
           opponentFleet = theirs.ships;
-          if (theirs.commitmentMatches) {
+          if (practice) {
+            log("The computer's fleet is on the chart", 'system');
+          } else if (theirs.commitmentMatches) {
             log("Opponent's revealed board matches their SHA-256 commitment", 'system');
           } else {
             log("Opponent's revealed board does NOT match their commitment", 'sunk');
@@ -1320,9 +1379,11 @@ async function refresh(): Promise<void> {
           }
         }
       }
-      const verification = await client.verifyGame(g.gameHash);
-      if (game !== g) return;
-      lastVerification = verification;
+      if (!practice) {
+        const verification = await client.verifyGame(g.gameHash);
+        if (game !== g) return;
+        lastVerification = verification;
+      }
     }
   } catch (e) {
     // Eventual consistency: a read can briefly 404 before gossip catches up.
@@ -1346,8 +1407,22 @@ async function refresh(): Promise<void> {
 }
 
 async function enterGame(gameHash: ActionHash): Promise<void> {
-  game = new LocalGame(gameHash, client.myPubKey);
-  game.board = loadBoard(gameHash);
+  stopPractice();
+  const opened = new LocalGame(gameHash, client.myPubKey, client);
+  opened.board = loadBoard(gameHash);
+  await showGame(opened);
+}
+
+async function startPractice(): Promise<void> {
+  stopPractice();
+  practice = new PracticeGame(onSignal);
+  logEntries = [];
+  log('Practice game against the computer', 'system');
+  await showGame(new LocalGame(practice.gameHash, practice.me, practice));
+}
+
+async function showGame(opened: LocalGame): Promise<void> {
+  game = opened;
   // Never offer the last game's layout again: that opponent has seen it.
   draftFleet = game.board?.ships ?? randomFleet();
   carrying = null;
@@ -1356,7 +1431,7 @@ async function enterGame(gameHash: ActionHash): Promise<void> {
   lastFiredCoordinate = null;
   opponentFleet = [];
   lastVerification = null;
-  el.inviteHash.value = encodeHashToBase64(gameHash);
+  if (!practice) el.inviteHash.value = encodeHashToBase64(game.gameHash);
   await refresh();
 }
 
@@ -1420,7 +1495,13 @@ el.invite.addEventListener('click', () => {
   void inviteAgent(guest);
 });
 
+el.practice.addEventListener('click', () => void startPractice());
+
 el.rematch.addEventListener('click', async () => {
+  if (practice) {
+    await startPractice();
+    return;
+  }
   const opponent = game?.opponent;
   if (!opponent) return;
   const turnLimitSecs = game?.state?.turnLimitSecs ?? null;
@@ -1448,7 +1529,7 @@ async function resign(question: string, confirm: string): Promise<void> {
   const g = game;
   if (!g || !(await askConfirm(question, confirm)) || game !== g) return;
   try {
-    await client.resignGame(g.gameHash);
+    await g.rules.resignGame(g.gameHash);
     await refresh();
   } catch (e) {
     toast(cleanError(e), 'error');
@@ -1456,7 +1537,10 @@ async function resign(question: string, confirm: string): Promise<void> {
 }
 
 el.resign.addEventListener('click', () => {
-  void resign('Resign this game? Your opponent wins.', 'Resign');
+  void resign(
+    practice ? 'End this practice game?' : 'Resign this game? Your opponent wins.',
+    practice ? 'End game' : 'Resign',
+  );
 });
 el.cancelGame.addEventListener('click', () => {
   void resign('Cancel this game for both players?', 'Cancel game');
@@ -1601,6 +1685,14 @@ el.commit.addEventListener('click', async () => {
   try {
     const g = game;
     const board: SecretBoard = { ships: draftFleet, salt: randomSalt() };
+    if (practice) {
+      // Nobody to prove the board to, and nothing to come back to after a reload.
+      g.board = board;
+      await g.rules.commitBoard(g.gameHash, new Uint8Array());
+      if (practiceOnly) tellParent({ event: 'started' });
+      await refresh();
+      return;
+    }
     const boardHash = await computeBoardHash(board.ships, board.salt);
     // Save first. A sealed board we cannot open again is a lost game, whereas
     // a saved board that was never sealed does no harm.
@@ -1675,7 +1767,7 @@ async function fireAtCell(row: number, col: number): Promise<void> {
   const shotTurn = (game.state?.nextTurn ?? 0) + 1;
   lastFiredCoordinate = coordinate;
   try {
-    await client.fireShot(game.gameHash, coordinate);
+    await game.rules.fireShot(game.gameHash, coordinate);
     log(`You fired at ${coordinate} — awaiting answer`, 'fire', {
       turn: shotTurn,
       key: `shot:self:${coordinate}`,
@@ -1903,6 +1995,20 @@ function renderNotices(): void {
   );
 }
 
+/** Game Hub has an opponent for a player who was practising, and opens that game itself. */
+function showMatchFound(opponent: string | null): void {
+  const row = document.createElement('div');
+  row.className = 'notice';
+  const text = document.createElement('strong');
+  text.textContent = opponent
+    ? `${opponent} is ready to play. Your match is opening…`
+    : 'We found you an opponent. Your match is opening…';
+  row.append(text);
+  el.notices.replaceChildren(row);
+  el.notices.classList.remove('hidden');
+  playTurnStart();
+}
+
 /** Catch invites whose signal never arrived. */
 async function pollInvites(): Promise<void> {
   try {
@@ -2059,6 +2165,64 @@ el.readyToggle.addEventListener('click', async () => {
     el.readyToggle.disabled = false;
   }
 });
+
+// ---------------------------------------------------------------------------
+// Matches arranged by Game Hub
+// ---------------------------------------------------------------------------
+
+const QUICK_MATCH_KEY = 'battleship:quickMatch';
+
+function startQuickMatch(host: Party): void {
+  const onScreen = (hash: ActionHash): boolean =>
+    !!game && encodeHashToBase64(game.gameHash) === encodeHashToBase64(hash);
+
+  const player = new QuickMatchPlayer({
+    ask: (finished) => host.quickMatch(finished),
+    open: (opponent) => client.createGameInvite(opponent, QUICK_MATCH_TURN_LIMIT),
+    invites: async () => {
+      await pollInvites();
+      return inbox.list();
+    },
+    join: async (hash) => {
+      await joinByHash(hash);
+      return onScreen(hash);
+    },
+    show: async (hash) => {
+      if (!onScreen(hash)) await enterGame(hash);
+    },
+    state: (hash) => client.getGameState(hash),
+    load: () => {
+      try {
+        return JSON.parse(localStorage.getItem(QUICK_MATCH_KEY) ?? '{}') as Record<number, string>;
+      } catch {
+        return {};
+      }
+    },
+    save: (games) => {
+      try {
+        localStorage.setItem(QUICK_MATCH_KEY, JSON.stringify(games));
+      } catch {
+        /* private mode: only a reload would open the game again */
+      }
+    },
+    decode: decodeHashFromBase64,
+  });
+  quickMatch = player;
+
+  const tick = async (): Promise<void> => {
+    try {
+      await player.tick();
+    } catch (e) {
+      log(`The arranged match is not ready yet: ${cleanError(e)}`, 'system');
+    }
+    if (player.task && !game) {
+      const who = friendName(player.task.opponent) ?? 'your opponent';
+      el.lobbyIntro.textContent = `Your match with ${who} starts in a moment.`;
+    }
+  };
+  void tick();
+  setInterval(() => void tick(), 2000);
+}
 
 // ---------------------------------------------------------------------------
 // Boot
@@ -2316,6 +2480,22 @@ async function main(): Promise<void> {
     }
   });
 
+  if (practiceOnly) {
+    document.body.dataset.practiceOnly = '';
+    listenToParent({
+      match: showMatchFound,
+      theme: (theme) => {
+        useTheme(theme);
+        syncThemeGlyph();
+        render();
+      },
+    });
+    await startPractice();
+    setInterval(() => void refresh(), 6000);
+    tellParent({ event: 'ready' });
+    return;
+  }
+
   if (inGameHub()) {
     party = await Party.connect();
     client = BattleshipClient.fromHost(party.client);
@@ -2342,6 +2522,7 @@ async function main(): Promise<void> {
   void pollReady();
   log('Connected — source chain is local; peers sync in the background', 'system');
 
+  if (party) startQuickMatch(party);
   setInterval(renderClock, 1000);
   setInterval(() => void pollPeers(), 6000);
   setInterval(() => void refresh(), 6000);

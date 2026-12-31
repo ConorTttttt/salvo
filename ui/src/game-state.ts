@@ -13,6 +13,7 @@ import {
   encodeHashToBase64,
 } from '@holochain/client';
 
+import type { BattleshipClient } from './holochain-client';
 import {
   formatCoordinate,
   parseCoordinate,
@@ -35,6 +36,18 @@ export interface SecretBoard {
   salt: Uint8Array;
 }
 
+/** What a game on screen needs from the zome, or from whatever stands in for it. */
+export type GameRules = Pick<
+  BattleshipClient,
+  | 'commitBoard'
+  | 'fireShot'
+  | 'answerShotWithBoard'
+  | 'resignGame'
+  | 'revealBoard'
+  | 'getGameState'
+  | 'getReveals'
+>;
+
 export function sameAgent(a: AgentPubKey | null, b: AgentPubKey | null): boolean {
   if (!a || !b) return false;
   return encodeHashToBase64(a) === encodeHashToBase64(b);
@@ -48,6 +61,7 @@ export class LocalGame {
   constructor(
     readonly gameHash: ActionHash,
     readonly me: AgentPubKey,
+    readonly rules: GameRules,
   ) {}
 
   get amHost(): boolean {
