@@ -126,6 +126,15 @@ test('an invite is shown as the record has it, not as the signal says', async ()
   world.invites = [];
 });
 
+test('a flood of signals in the lobby does not become a flood of reads', async () => {
+  world.games = [GAME];
+  calls.length = 0;
+  for (let i = 0; i < 200; i++) send({ type: 'gameOver', gameHash: GAME });
+  await settle(100);
+  assert.ok(calls.length < 30, `${calls.length} zome calls`);
+  world.games = [];
+});
+
 test('hits, misses and reveals are announced only from the record', async () => {
   document.querySelector<HTMLInputElement>('#invite-hash')!.value = encodeHashToBase64(GAME);
   document.querySelector<HTMLButtonElement>('#join')!.click();

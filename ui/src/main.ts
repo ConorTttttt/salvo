@@ -2287,7 +2287,6 @@ function renderFriends(): void {
 /** Games that can no longer change, so need not be read again. */
 const settled = new Map<string, GameState>();
 let historyKey = '';
-let historyRun = 0;
 
 async function historyState(h: ActionHash): Promise<GameState> {
   const key = encodeHashToBase64(h);
@@ -2298,8 +2297,7 @@ async function historyState(h: ActionHash): Promise<GameState> {
   return state;
 }
 
-async function renderHistory(): Promise<void> {
-  const run = ++historyRun;
+const renderHistory = oneAtATime(async () => {
   let hashes: ActionHash[] = [];
   try {
     hashes = await client.getMyGames();
@@ -2321,8 +2319,6 @@ async function renderHistory(): Promise<void> {
     (x): x is { h: ActionHash; s: Awaited<ReturnType<typeof client.getGameState>> } =>
       x !== null,
   );
-
-  if (run !== historyRun) return; // a newer read has started
 
   states.sort((a, b) => b.s.createdAt - a.s.createdAt);
 
@@ -2414,7 +2410,7 @@ async function renderHistory(): Promise<void> {
       return row;
     }),
   );
-}
+});
 
 const SOUND_ON_SVG =
   '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
