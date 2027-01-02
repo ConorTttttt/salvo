@@ -69,6 +69,20 @@ test('the other player joins the game of the opponent, and no other', async () =
   assert.deepEqual(world.log, ['join 21']);
 });
 
+test('does not join a game with another time limit than an arranged match has', async () => {
+  const { world, make } = player({ round: 1, first: false, opponent: OPPONENT });
+  const quick = make();
+  world.invites = [
+    { ...invite(OPPONENT, hash(21)), turnLimitSecs: 10 },
+    { ...invite(OPPONENT, hash(22)), turnLimitSecs: null },
+  ];
+  await quick.tick();
+  assert.deepEqual(world.log, [], 'nobody asked the player whether that is all right');
+  world.invites.push(invite(OPPONENT, hash(23)));
+  await quick.tick();
+  assert.deepEqual(world.log, ['join 23']);
+});
+
 test('joins again if it did not work', async () => {
   let works = false;
   const { world, make } = player(

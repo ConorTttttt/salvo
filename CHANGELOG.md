@@ -24,6 +24,7 @@ versions can disagree about who won.
   can no longer show you one that did not happen
 - Invites are shown once their record has arrived, which can take a few seconds
   longer. Until now an invite could be made up, or name a false time limit
+- Play now joins only a game with the usual 2 minutes per turn
 - Floods of invites, signals or junk records can no longer slow the app down without limit;
   attaching more than 400 records to a game forfeits it
 - Updated the development tools with known vulnerabilities

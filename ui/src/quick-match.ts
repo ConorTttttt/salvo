@@ -80,8 +80,11 @@ export class QuickMatchPlayer {
     const from = encodeHashToBase64(opponent);
     const earlier = Object.values(this.games);
     const invite = (await this.deps.invites()).find(
-      ({ host, gameHash }) =>
-        encodeHashToBase64(host) === from && !earlier.includes(encodeHashToBase64(gameHash)),
+      ({ host, gameHash, turnLimitSecs }) =>
+        encodeHashToBase64(host) === from &&
+        // Nobody is asked before joining, so take no other terms than we would offer.
+        turnLimitSecs === QUICK_MATCH_TURN_LIMIT &&
+        !earlier.includes(encodeHashToBase64(gameHash)),
     );
     if (invite && (await this.deps.join(invite.gameHash))) {
       this.shown = round;
