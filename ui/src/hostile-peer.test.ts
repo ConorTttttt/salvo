@@ -107,6 +107,25 @@ test.before(async () => {
 
 test.after(() => setTimeout(() => process.exit(), 100).unref());
 
+test('an invite is shown as the record has it, not as the signal says', async () => {
+  send({ type: 'invited', gameHash: hash(20), host: CHEAT, turnLimitSecs: 86400 });
+  await settle();
+  assert.equal(text('#notices'), '', 'there is no such invite');
+
+  world.invites = [{ gameHash: hash(21), host: CHEAT, createdAt: 1, turnLimitSecs: 10 }];
+  send({ type: 'invited', gameHash: hash(21), host: CHEAT, turnLimitSecs: 86400 });
+  await settle();
+  assert.match(text('#notices'), /10 seconds per turn/);
+
+  calls.length = 0;
+  for (let i = 0; i < 200; i++) {
+    send({ type: 'invited', gameHash: hash(21), host: CHEAT, turnLimitSecs: null });
+  }
+  await settle(100);
+  assert.ok(calls.length < 30, `${calls.length} zome calls`);
+  world.invites = [];
+});
+
 test('hits, misses and reveals are announced only from the record', async () => {
   document.querySelector<HTMLInputElement>('#invite-hash')!.value = encodeHashToBase64(GAME);
   document.querySelector<HTMLButtonElement>('#join')!.click();

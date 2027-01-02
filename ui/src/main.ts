@@ -57,6 +57,7 @@ import { PracticeGame } from './practice';
 import { isEmbedded, isPracticePage, listenToParent, tellParent } from './practice-page';
 import { Party, inGameHub, type PartyMember } from './game-hub';
 import { InviteInbox } from './notices';
+import { oneAtATime } from './one-at-a-time';
 import { QUICK_MATCH_TURN_LIMIT, QuickMatchPlayer } from './quick-match';
 import {
   DEFAULT_TURN_LIMIT,
@@ -1901,13 +1902,7 @@ function onSignal(signal: BattleshipSignal): void {
     return;
   }
   if (signal.type === 'invited') {
-    const invite = {
-      gameHash: signal.gameHash,
-      host: signal.host,
-      createdAt: Date.now() * 1000,
-      turnLimitSecs: signal.turnLimitSecs,
-    };
-    if (inbox.addSignalled(invite)) announceInvites([invite]);
+    void pollInvites();
     return;
   }
   // The opponent can send anything, so only use this as a hint to look. The record
@@ -2011,8 +2006,8 @@ function showMatchFound(opponent: string | null): void {
   playTurnStart();
 }
 
-/** Catch invites whose signal never arrived. */
-async function pollInvites(): Promise<void> {
+/** Invites are shown once the record of them has arrived, signal or not. */
+const pollInvites = oneAtATime(async () => {
   try {
     const pending = await client.getPendingInvites();
     // Joined before the invite had synced: finish accepting it now.
@@ -2026,7 +2021,7 @@ async function pollInvites(): Promise<void> {
   } catch {
     /* offline or not synced; the next poll retries */
   }
-}
+});
 
 let partyKey: string | null = null;
 

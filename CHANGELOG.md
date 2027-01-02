@@ -22,6 +22,8 @@ versions can disagree about who won.
   in the invite
 - Hits, misses and reveals are announced from the game's record, so a modified app
   can no longer show you one that did not happen
+- Invites are shown once their record has arrived, which can take a few seconds
+  longer. Until now an invite could be made up, or name a false time limit
 - Floods of invites or junk records can no longer slow the app down without limit;
   attaching more than 400 records to a game forfeits it
 - Updated the development tools with known vulnerabilities
