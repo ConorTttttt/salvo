@@ -137,16 +137,20 @@ pub fn respond_to_shot(input: RespondToShotInput) -> ExternResult<ActionHash> {
     }
 
     let replayed = replay(&load_facts(&shot.game_hash, &players)?);
-    // One answer per shot. A second, different one would forfeit the game.
-    if replayed
+    let this_move = replayed
         .moves
         .iter()
-        .any(|m| m.shot.hash == input.shot_hash && m.answer.is_some())
-    {
+        .find(|m| m.shot.hash == input.shot_hash);
+    // One answer per shot. A second, different one would forfeit the game.
+    if this_move.is_some_and(|m| m.answer.is_some()) {
         return Err(err("you have already answered this shot"));
     }
     if replayed.ending.is_some() {
         return Err(err("this game is already over"));
+    }
+    // Answering tells the shooter about our board, so not before theirs is sealed.
+    if this_move.is_none() {
+        return Err(err("this shot does not count yet: both boards must be sealed first"));
     }
 
     let result_hash = create_entry(EntryTypes::ShotResult(ShotResult {

@@ -47,30 +47,44 @@ signed records into a result. `get_game_state` and `verify_game` both use it, so
 play and audit cannot disagree. A game ends when:
 
 * **a fleet is sunk** - 17 *different* cells hit;
-* **someone resigns** - or, before both boards are sealed, cancels, and nobody wins;
+* **someone resigns** - or, if they have not yet fired or answered a shot,
+  cancels, and nobody wins;
 * **someone runs out of time** - see below;
 * **the winner never reveals** - after 24 hours the loser may claim the game,
-  because an unopened board could be hiding a false "miss";
+  because an unopened board could be hiding a false "miss". Revealing after all
+  wins it back, however late, and the app does so by itself;
 * **the records prove a player cheated** - they fired at a cell twice, sealed two
-  boards, gave conflicting answers, or revealed a board that does not match
-  their commitment or their answers. That overrides the result.
+  boards, gave conflicting answers, revealed a board that does not match
+  their commitment or their answers, or attached more than 400 records to the
+  game. That overrides the result.
 
 ### Time limits
 
-The host sets a limit per move, or none, when inviting; the guest sees it before
-accepting. Your clock starts when the opponent's shot is fired, and covers both
+The host sets a limit per move when inviting, from a minute to a week; the guest
+sees it before accepting. The zome also accepts no limit, but the app does not
+offer it: a losing player could stop answering, and the game would never have a
+result. Your clock starts when the opponent's shot is fired, and covers both
 answering it and firing back. On turn 0 it starts when the second board is
 sealed.
 
 Running out of time does not end the game by itself: the opponent has to publish
 a `TimeoutClaim`, which their app does automatically 5 seconds after the
 deadline while that game is open. A move timestamped before the claim defeats
-it, even a late one.
+it, even a late one. So does playing on: a claimant who has answered the move has
+accepted it.
 
-Deadlines use the timestamps the players sign, as there is no neutral clock. A
-modified client can misstate its own clock, limited by the rule that timestamps
-on a source chain never run backwards. Time limits are therefore less
-tamper-proof than the rest of the game.
+Deadlines use the timestamps the players sign, as there is no neutral clock, and a
+modified client can write any date it likes. So the replay goes by what follows
+what: a move never counts as earlier than the move it follows, no clock runs until
+both boards are sealed, and a claim needs the whole limit to have passed. The app
+also ignores an opponent's claim dated in the future, and a move dated further
+ahead than the time limit (at least 5 minutes).
+
+That leaves one way to cheat on time: *holding back* a move until the limit has
+passed, then publishing it together with a claim. Nobody can prove when a record
+was sent. A slow player can likewise date a late move before the claim. Neither
+works once a fleet has been sunk, nor in a game without a limit. In short games, both computers
+need to keep their clocks set automatically.
 
 ### The commitment preimage
 
@@ -143,7 +157,7 @@ Everything runs inside the holonix shell.
 
 ```sh
 nix develop -c ./build-happ.sh          # zome wasms -> battleship.dna -> salvo.happ
-nix develop -c cargo test -p battleship --lib     # the rules alone, in milliseconds
+nix develop -c cargo test -p battleship           # the rules alone, in milliseconds
 nix develop -c cargo test -p battleship_tests -- --test-threads=1
 ```
 
@@ -165,12 +179,12 @@ cd ui && npm install && npm run typecheck && npm test && npm run dev
 | `fire_shot({gameHash, coordinate})` | Call a coordinate on your turn. |
 | `respond_to_shot({shotHash, hit, ship})` | Answer a shot fired at you, naming the ship if hit. |
 | `answer_shot_with_board({shotHash, ships})` | Answer honestly from a local fleet. |
-| `resign_game(game_hash)` | Give up, or cancel a game that has not started. |
+| `resign_game(game_hash)` | Give up, or cancel a game you have not moved in. |
 | `claim_timeout(game_hash)` | Win a game whose opponent ran out of time. |
 | `reveal_board({gameHash, ships, salt})` | Open your commitment. |
 | `get_game_state(game_hash)` | Full state, replayed from the DHT. |
 | `get_my_games()` | Games this agent is in. |
-| `get_pending_invites()` | Invites to you that you have not accepted. |
+| `get_pending_invites()` | Invites to you that you have not accepted: from the last 30 days, at most 3 per player and 20 in all. |
 | `set_ready(bool)` | List yourself in the lobby for 30 minutes, or withdraw. |
 | `get_ready_players()` | Who is currently listed. |
 | `get_reveals(game_hash)` | Boards opened so far. |
@@ -179,7 +193,8 @@ cd ui && npm install && npm run typecheck && npm test && npm run dev
 
 Signals (`shotFired`, `shotResultReceived`, `gameOver`, `boardRevealed`) are
 best-effort notifications, not the record. A client treats one as "something
-changed, re-read `get_game_state`".
+changed, re-read `get_game_state`". One about a game is passed on only if it comes
+from the opponent in that game, and an invite only if it comes from its host.
 
 ## Notes on the design as built
 

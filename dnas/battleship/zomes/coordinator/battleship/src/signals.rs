@@ -5,8 +5,10 @@
 //! also recoverable from the DHT via `get_game_state`. A UI should treat a
 //! signal as "something changed, refresh", not as the record itself.
 
-use battleship_integrity::ShipType;
+use battleship_integrity::{GameInvite, ShipType};
 use hdk::prelude::*;
+
+use crate::game::{entry_from_record, my_pub_key};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -42,6 +44,53 @@ pub enum BattleshipSignal {
         game_hash: ActionHash,
         revealer: AgentPubKey,
     },
+}
+
+impl BattleshipSignal {
+    /// Who this signal says it is from, if it says so.
+    fn named_sender(&self) -> Option<&AgentPubKey> {
+        match self {
+            Self::Invited { host, .. } => Some(host),
+            Self::BoardRevealed { revealer, .. } => Some(revealer),
+            _ => None,
+        }
+    }
+
+    /// The game it is about, unless that is one we may not know yet.
+    fn known_game(&self) -> Option<&ActionHash> {
+        match self {
+            Self::Invited { .. } => None,
+            Self::ShotFired { game_hash, .. }
+            | Self::ShotResultReceived { game_hash, .. }
+            | Self::GameOver { game_hash }
+            | Self::BoardRevealed { game_hash, .. } => Some(game_hash),
+        }
+    }
+}
+
+/// Whether `sender` may tell us this: only our opponent can speak about a game,
+/// and nobody can speak in another player's name.
+///
+/// Reads the local store only, so that a stranger cannot make us search the
+/// network. A game in play is always there; a signal dropped because it is not
+/// costs nothing, as the UI also polls.
+pub fn may_send(sender: &AgentPubKey, signal: &BattleshipSignal) -> ExternResult<bool> {
+    if signal.named_sender().is_some_and(|named| named != sender) {
+        return Ok(false);
+    }
+    let Some(game_hash) = signal.known_game() else {
+        return Ok(true);
+    };
+    let Some(record) = get(game_hash.clone(), GetOptions::local())? else {
+        return Ok(false);
+    };
+    let Ok(invite) = entry_from_record::<GameInvite>(&record, "GameInvite") else {
+        return Ok(false);
+    };
+    let me = my_pub_key()?;
+    let host = record.action().author();
+    Ok((host == &me && &invite.guest_agent == sender)
+        || (host == sender && invite.guest_agent == me))
 }
 
 /// Send a signal to one remote agent.

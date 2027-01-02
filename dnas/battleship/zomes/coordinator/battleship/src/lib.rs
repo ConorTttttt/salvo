@@ -41,7 +41,13 @@ pub fn init() -> ExternResult<InitCallbackResult> {
 }
 
 /// Receive a signal from a remote peer and hand it to this agent's UI clients.
+///
+/// Anyone who knows our key can call this, so drop whatever the caller has no
+/// business telling us. The conductor has checked their signature.
 #[hdk_extern]
 pub fn recv_remote_signal(signal: BattleshipSignal) -> ExternResult<()> {
-    emit_signal(signal)
+    if may_send(&call_info()?.provenance, &signal)? {
+        emit_signal(signal)?;
+    }
+    Ok(())
 }

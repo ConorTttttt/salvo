@@ -99,6 +99,11 @@ export class LocalGame {
     return !!this.state && sameAgent(this.state.currentTurn, this.me);
   }
 
+  /** Until I have fired or answered a shot, giving up only cancels the game. */
+  get iHaveMoved(): boolean {
+    return this.myShots.length > 0 || this.theirShots.some((s) => s.hit !== null);
+  }
+
   get iWon(): boolean {
     return !!this.state && sameAgent(this.state.winner, this.me);
   }
