@@ -304,8 +304,6 @@ let opponentFleet: ShipPlacement[] = [];
 let lastVerification: GameVerification | null = null;
 /** Guard against two refreshes racing each other. */
 let refreshing = false;
-/** Track our last fired coordinate so shotResultReceived logs exact coordinate. */
-let lastFiredCoordinate: string | null = null;
 /** Track phase transitions so sonar turn-start chime plays only on genuine turn start. */
 let lastPhase: LocalGame['phase'] | null = null;
 let suppressTurnAudio = true;
@@ -1234,7 +1232,6 @@ function leaveGame(): void {
   pointerOnTarget = false;
   lastPhase = null;
   suppressTurnAudio = true;
-  lastFiredCoordinate = null;
   opponentFleet = [];
   lastVerification = null;
   el.inviteHash.value = '';
@@ -1284,6 +1281,35 @@ function renderClock(): void {
   if (view?.claimTurn && Date.now() - lastClaimAt > 10_000) void claimTimeout();
 }
 
+/** Tell the player how their shots landed, if that is new since `before`. */
+function announceAnswers(g: LocalGame, before: GameState): void {
+  const known = new Set(
+    [...before.hostShots, ...before.guestShots]
+      .filter((s) => s.hit !== null)
+      .map((s) => encodeHashToBase64(s.shotHash)),
+  );
+  for (const { hit, ship, turn, coordinate, shotHash } of g.myShots) {
+    if (hit === null || known.has(encodeHashToBase64(shotHash))) continue;
+    const hitsOnShip = g.myShots.filter((s) => s.hit && s.ship === ship && s.turn <= turn).length;
+    const sunk = !!ship && hitsOnShip >= shipSize(ship);
+    if (sunk) playSunk();
+    else if (hit) playHit();
+    else playMiss();
+
+    const outcome = !hit
+      ? `Miss at ${coordinate}`
+      : !ship
+        ? `Hit at ${coordinate}!`
+        : sunk
+          ? `You sank their ${SHIP_LABELS[ship]}!`
+          : `Hit at ${coordinate} — their ${SHIP_LABELS[ship]}`;
+    log(`You fired at ${coordinate} — ${outcome}`, sunk ? 'sunk' : hit ? 'hit' : 'miss', {
+      key: `shot:self:${coordinate}`,
+    });
+    toast(outcome, hit ? 'success' : 'info');
+  }
+}
+
 /**
  * Re-read the game from the DHT, answer anything owed to the opponent, and
  * redraw. Every action funnels through here rather than patching state
@@ -1303,6 +1329,7 @@ async function refresh(): Promise<void> {
       leaveGame();
       return;
     }
+    if (before) announceAnswers(g, before);
 
     // Answer any shot fired at us, honestly, from the local board.
     const pending = g.unansweredIncoming();
@@ -1446,7 +1473,6 @@ async function showGame(opened: LocalGame): Promise<void> {
   carrying = null;
   lastPhase = null;
   suppressTurnAudio = true;
-  lastFiredCoordinate = null;
   opponentFleet = [];
   lastVerification = null;
   if (!practice) el.inviteHash.value = encodeHashToBase64(game.gameHash);
@@ -1530,7 +1556,6 @@ el.rematch.addEventListener('click', async () => {
   kbdFocused = false;
   pointerOnTarget = false;
   carrying = null;
-  lastFiredCoordinate = null;
   opponentFleet = [];
   lastVerification = null;
   el.verification.classList.add('hidden');
@@ -1782,7 +1807,6 @@ async function fireAtCell(row: number, col: number): Promise<void> {
 
   const coordinate = formatCoordinate(row, col);
   const shotTurn = (game.state?.nextTurn ?? 0) + 1;
-  lastFiredCoordinate = coordinate;
   try {
     await game.rules.fireShot(game.gameHash, coordinate);
     log(`You fired at ${coordinate} — awaiting answer`, 'fire', {
@@ -1864,6 +1888,8 @@ el.targetBoard.addEventListener('click', (event) => {
 // Signals
 // ---------------------------------------------------------------------------
 
+let lookAgain: ReturnType<typeof setTimeout> | undefined;
+
 function onSignal(signal: BattleshipSignal): void {
   // Any peer can send a signal, and we may have several games going. Only the
   // one on screen may speak here; the rest just update the history list.
@@ -1874,63 +1900,21 @@ function onSignal(signal: BattleshipSignal): void {
     if (!game) void renderHistory();
     return;
   }
-  switch (signal.type) {
-    case 'invited': {
-      const invite = {
-        gameHash: signal.gameHash,
-        host: signal.host,
-        createdAt: Date.now() * 1000,
-        turnLimitSecs: signal.turnLimitSecs,
-      };
-      if (inbox.addSignalled(invite)) announceInvites([invite]);
-      return;
-    }
-    case 'shotFired': {
-      const incomingTurn = (game?.state?.nextTurn ?? 0) + 1;
-      log(`Opponent fired at ${signal.coordinate} — incoming…`, 'incoming', {
-        turn: incomingTurn,
-        key: `shot:opp:${signal.coordinate}`,
-      });
-      break;
-    }
-    case 'shotResultReceived': {
-      const coord = lastFiredCoordinate;
-      // This answer may or may not be in `game.state` yet, so count the others.
-      const { ship } = signal;
-      const answered = encodeHashToBase64(signal.shotHash);
-      const earlierHits = (game?.myShots ?? []).filter(
-        (s) => s.ship === ship && s.hit && encodeHashToBase64(s.shotHash) !== answered,
-      ).length;
-      const sunk = !!ship && earlierHits + 1 >= shipSize(ship);
-
-      if (sunk) playSunk();
-      else if (signal.hit) playHit();
-      else playMiss();
-
-      const at = coord ? ` at ${coord}` : '';
-      const outcome = !signal.hit
-        ? `Miss${at}`
-        : !ship
-          ? `Hit${at}!`
-          : sunk
-            ? `You sank their ${SHIP_LABELS[ship]}!`
-            : `Hit${at} — their ${SHIP_LABELS[ship]}`;
-      log(
-        coord ? `You fired${at} — ${outcome}` : outcome,
-        sunk ? 'sunk' : signal.hit ? 'hit' : 'miss',
-        { key: coord ? `shot:self:${coord}` : undefined },
-      );
-      toast(outcome, signal.hit ? 'success' : 'info');
-      lastFiredCoordinate = null;
-      break;
-    }
-    case 'gameOver':
-      break; // announced by `refresh`, from the record
-    case 'boardRevealed':
-      log(`${short(signal.revealer)} revealed their fleet`, 'system');
-      break;
+  if (signal.type === 'invited') {
+    const invite = {
+      gameHash: signal.gameHash,
+      host: signal.host,
+      createdAt: Date.now() * 1000,
+      turnLimitSecs: signal.turnLimitSecs,
+    };
+    if (inbox.addSignalled(invite)) announceInvites([invite]);
+    return;
   }
+  // The opponent can send anything, so only use this as a hint to look. The record
+  // may be slower to arrive than the signal, so look again soon.
   void refresh();
+  clearTimeout(lookAgain);
+  lookAgain = setTimeout(() => void refresh(), 1500);
 }
 
 // ---------------------------------------------------------------------------

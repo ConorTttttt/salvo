@@ -20,6 +20,8 @@ versions can disagree about who won.
   leave the game without a result. The longest limit is now 7 days per turn
 - Alerts are shown only if they come from your opponent, or from the player named
   in the invite
+- Hits, misses and reveals are announced from the game's record, so a modified app
+  can no longer show you one that did not happen
 - Floods of invites or junk records can no longer slow the app down without limit;
   attaching more than 400 records to a game forfeits it
 - Updated the development tools with known vulnerabilities
