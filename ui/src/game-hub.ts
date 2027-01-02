@@ -111,7 +111,8 @@ export function isOnline(
 
 /**
  * What the host should know about a game: who won, once that is settled. A player who
- * sank the fleet still has to open their own board, and forfeits otherwise. A game that
+ * sank the fleet, or was resigned to, still has to open their own board, and forfeits
+ * otherwise. A game that
  * was called off, or that both players spoiled, has no result.
  */
 export function matchResult(state: GameState): MatchResult | undefined {
@@ -119,7 +120,8 @@ export function matchResult(state: GameState): MatchResult | undefined {
   if (!winner) return undefined;
   const hostWon = encodeHashToBase64(winner) === encodeHashToBase64(host);
   const winnerRevealed = hostWon ? state.hostRevealed : state.guestRevealed;
-  if (endedBy === 'fleetSunk' && !winnerRevealed) return undefined;
+  const mustReveal = endedBy === 'fleetSunk' || state.revealDeadline !== null;
+  if (mustReveal && !winnerRevealed) return undefined;
   return {
     matchId: encodeHashToBase64(state.gameHash),
     players: [

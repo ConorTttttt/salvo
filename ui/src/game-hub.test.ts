@@ -69,7 +69,13 @@ test('a sunk fleet counts once the winner has opened their board', () => {
   assert.equal(result?.startedAt, 5000);
 });
 
-test('giving up counts at once, and a game without a winner never does', () => {
+test('a win by resignation counts once the winner has opened their board', () => {
+  const resigned = game({ winner: host, endedBy: 'resigned', revealDeadline: 9_000_000 });
+  assert.equal(matchResult(resigned), undefined);
+  assert.ok(matchResult({ ...resigned, hostRevealed: true, revealDeadline: null }));
+});
+
+test('giving up before answering a shot counts at once, and a game without a winner never does', () => {
   assert.ok(matchResult(game({ winner: host, endedBy: 'resigned' })));
   assert.equal(matchResult(game({})), undefined);
   assert.equal(matchResult(game({ status: 'cancelled', endedBy: 'cancelled' })), undefined);

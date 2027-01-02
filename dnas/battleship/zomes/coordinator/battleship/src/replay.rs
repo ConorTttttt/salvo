@@ -188,7 +188,8 @@ pub struct Replay {
     pub ending: Option<Ending>,
     /// The record that started the current player's clock, if one is running.
     pub clock: Option<(ActionHash, Timestamp)>,
-    /// The final hit, while the winner still owes a reveal.
+    /// The loser's last answer and when the game ended, while the winner still owes
+    /// a reveal.
     pub reveal_clock: Option<(ActionHash, Timestamp)>,
 }
 
@@ -233,15 +234,27 @@ pub fn replay(facts: &Facts) -> Replay {
 
     // A winner who will not open their board forfeits, until they do open it.
     let mut reveal_clock = None;
-    if let (Some(e), Some((_, last_hit))) = (&ending, &sunk) {
-        if let (EndReason::FleetSunk, Some(winner)) = (e.reason, &e.winner) {
-            let loser = facts.opponent(winner);
+    if let Some((e, winner)) = ending.as_ref().and_then(|e| Some((e, e.winner.as_ref()?))) {
+        let loser = facts.opponent(winner);
+        // The loser's own last answer, which is what validation lets a claim name.
+        let last_answer = match e.reason {
+            EndReason::FleetSunk => sunk.as_ref().map(|(_, last_hit)| last_hit),
+            // They may have given up because their hits were denied.
+            EndReason::Resigned => moves
+                .iter()
+                .rev()
+                .filter_map(|m| m.answer.as_ref())
+                .find(|a| a.author == loser)
+                .map(|a| &a.hash),
+            _ => None,
+        };
+        if let Some(last_answer) = last_answer {
             let revealed = if winner == &facts.host { &host.reveal } else { &guest.reveal };
             if revealed.is_none() {
                 let deadline = after(e.at, REVEAL_LIMIT_SECS);
                 let claim = by(&facts.claims, &loser)
                     .into_iter()
-                    .find(|c| &c.entry.since == last_hit && c.at >= deadline);
+                    .find(|c| &c.entry.since == last_answer && c.at >= deadline);
                 if let Some(claim) = claim {
                     ending = Some(Ending {
                         winner: Some(loser),
@@ -249,7 +262,7 @@ pub fn replay(facts: &Facts) -> Replay {
                         at: claim.at,
                     });
                 } else {
-                    reveal_clock = Some((last_hit.clone(), e.at));
+                    reveal_clock = Some((last_answer.clone(), e.at));
                 }
             }
         }

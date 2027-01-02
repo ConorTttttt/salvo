@@ -177,6 +177,51 @@ fn backdated_reveal_claim_does_not_beat_a_reveal() {
     assert_eq!(t.outcome(), won(HOST, EndReason::FleetSunk));
 }
 
+/// The guest denies every hit until the host gives up. Nobody would ever see the
+/// guest's board, and so the lie, unless a win by resignation has to be proved too.
+#[test]
+fn a_liar_who_is_resigned_to_must_still_open_their_board() {
+    let mut t = Table::new(Some(LIMIT));
+    t.commit(HOST, 1);
+    t.commit(GUEST, 2);
+    let mut answer = None;
+    for (i, cell) in ["A0", "A1", "A2", "A3"].into_iter().enumerate() {
+        let (turn, at) = (2 * i as u32, 10 * i as i64 + 3);
+        let shot = t.fire(turn, cell, at);
+        t.answer(&shot, at + 1);
+        let denied = t.facts.results.last_mut().unwrap();
+        (denied.entry.hit, denied.entry.ship) = (false, None);
+        let back = t.fire(turn + 1, &format_coordinate(1, i as u8), at + 2);
+        answer = Some(t.answer(&back, at + 3));
+    }
+    t.resign(HOST, 50);
+    assert_eq!(t.outcome(), won(GUEST, EndReason::Resigned));
+    let answer = answer.unwrap();
+    t.claim(HOST, &answer, 49 + DAY);
+    assert_eq!(t.outcome(), won(GUEST, EndReason::Resigned), "a day has not passed");
+    t.claim(HOST, &answer, 50 + DAY);
+    assert_eq!(t.outcome(), won(HOST, EndReason::RevealTimeout));
+    // Opening the board shows the lie.
+    t.reveal(GUEST, 60 + DAY);
+    assert_eq!(t.outcome(), won(HOST, EndReason::RuleBroken));
+}
+
+/// Resigning and then claiming does not beat an honest winner, however late.
+#[test]
+fn an_honest_player_keeps_a_win_by_resignation() {
+    let mut t = Table::new(Some(LIMIT));
+    t.commit(HOST, 1);
+    t.commit(GUEST, 2);
+    let a = t.fire(0, "A0", 3);
+    t.answer(&a, 4);
+    let b = t.fire(1, "B0", 5);
+    let answer = t.answer(&b, 6);
+    t.resign(HOST, 7);
+    t.claim(HOST, &answer, 7 + DAY);
+    t.reveal(GUEST, 7 + 3 * DAY);
+    assert_eq!(t.outcome(), won(GUEST, EndReason::Resigned));
+}
+
 // ---------------------------------------------------------------------------
 // "You ran out of time"
 // ---------------------------------------------------------------------------

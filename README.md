@@ -50,7 +50,8 @@ play and audit cannot disagree. A game ends when:
 * **someone resigns** - or, if they have not yet fired or answered a shot,
   cancels, and nobody wins;
 * **someone runs out of time** - see below;
-* **the winner never reveals** - after 24 hours the loser may claim the game,
+* **the winner never reveals** - after sinking the fleet, or being resigned to by a
+  player who had answered a shot. After 24 hours the loser may claim the game,
   because an unopened board could be hiding a false "miss". Revealing after all
   wins it back, however late, and the app does so by itself;
 * **the records prove a player cheated** - they fired at a cell twice, sealed two
