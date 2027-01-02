@@ -11,6 +11,7 @@ versions can disagree about who won.
   - no clock runs until both boards are locked in
   - a claim needs the full time limit to have passed, and answering a late move
     gives up the claim
+  - sealing the same board again no longer undoes a claim on time
   - winning because the opponent resigned also means opening your board, as they may
     have given up over hits that were denied
 - Resigning before you have fired or answered a shot now cancels the game, even if

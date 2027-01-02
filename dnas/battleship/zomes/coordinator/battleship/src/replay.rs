@@ -225,7 +225,7 @@ pub fn replay(facts: &Facts) -> Replay {
     let mut ending = [
         sunk.clone().map(|(ending, _)| ending),
         resignation(facts, &moves),
-        opening.as_ref().and_then(|o| turn_timeout(facts, &moves, o)),
+        opening.as_ref().and_then(|(_, opened_at)| turn_timeout(facts, &moves, *opened_at)),
     ]
     .into_iter()
     .flatten()
@@ -495,7 +495,7 @@ fn resignation(facts: &Facts, moves: &[Move]) -> Option<Ending> {
 fn turn_timeout(
     facts: &Facts,
     moves: &[Move],
-    (opening, opened_at): &(ActionHash, Timestamp),
+    opened_at: Timestamp,
 ) -> Option<Ending> {
     let limit = facts.turn_limit_secs?;
     in_order(facts.claims.iter().collect())
@@ -503,11 +503,14 @@ fn turn_timeout(
         .find(|claim| {
             let since = &claim.entry.since;
             // When the clock started, and the move that would have stopped it.
-            let (started, next) = if since == opening {
-                if claim.author != facts.guest {
+            let board = facts.commitments.iter().find(|c| &c.hash == since);
+            let (started, next) = if let Some(board) = board {
+                // Not only the board that opened the game: a player may seal the same
+                // one twice, and link the older copy later to change which that is.
+                if claim.author != facts.guest || board.at < opened_at {
                     return false;
                 }
-                (*opened_at, moves.first())
+                (opened_at, moves.first())
             } else {
                 let Some(i) = moves
                     .iter()

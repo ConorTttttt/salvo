@@ -304,6 +304,21 @@ fn a_player_who_resigned_cannot_claim() {
     assert_eq!(t.outcome(), won(GUEST, EndReason::Resigned));
 }
 
+/// The host seals the same board many times over, which is harmless in itself, but
+/// links only the newest. Linking an older one after each claim moved the start of
+/// the clock to another record, so that the claim named the wrong one.
+#[test]
+fn sealing_the_same_board_again_does_not_undo_a_claim() {
+    let mut t = Table::new(Some(LIMIT));
+    t.commit(GUEST, 1);
+    let held_back = { t.commit(HOST, 2); t.facts.commitments.pop().unwrap() };
+    let board = t.commit(HOST, 3);
+    t.claim(GUEST, &board, 3 + LIMIT);
+    assert_eq!(t.outcome(), won(GUEST, EndReason::TurnTimeout));
+    t.facts.commitments.push(held_back);
+    assert_eq!(t.outcome(), won(GUEST, EndReason::TurnTimeout));
+}
+
 /// A reply is late only once the whole limit has passed.
 #[test]
 fn a_claim_made_too_early_is_void() {
