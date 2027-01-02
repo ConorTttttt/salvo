@@ -201,24 +201,40 @@ pub fn load_facts(game_hash: &ActionHash, players: &Players) -> ExternResult<Fac
             Ok(GetLinksInput::from_query(query, GetStrategy::Network))
         })
         .collect::<ExternResult<Vec<_>>>()?;
-    let mut hashes = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut records = Vec::new();
     for (agent, mut links) in agents
         .into_iter()
         .zip(HDK.with(|h| h.borrow().get_links(queries))?)
     {
         links.retain(|l| &l.author == agent);
+        links.sort_by(|a, b| {
+            (a.timestamp, &a.create_link_hash).cmp(&(b.timestamp, &b.create_link_hash))
+        });
         if links.len() > MAX_RECORDS_PER_PLAYER {
             // Flooding forfeits the game, so which ones are kept decides nothing.
             facts.flooders.push(agent.clone());
-            links.sort_by(|a, b| {
-                (a.timestamp, &a.create_link_hash).cmp(&(b.timestamp, &b.create_link_hash))
-            });
             links.truncate(MAX_RECORDS_PER_PLAYER);
         }
-        hashes.extend(links.into_iter().filter_map(|l| l.target.into_action_hash()));
+        // A few at a time, so as to stop at the first that is padded with junk. That
+        // forfeits the game too, so the rest of this player's records decide nothing.
+        for some in link_targets(links).chunks(RECORDS_AT_ONCE) {
+            let found = get_records(some)?;
+            let padded = found.iter().any(|(_, record)| is_padded(record));
+            // Either player may have linked the same record.
+            records.extend(
+                found
+                    .into_iter()
+                    .filter(|(hash, record)| !is_padded(record) && seen.insert(hash.clone())),
+            );
+            if padded {
+                facts.flooders.push(agent.clone());
+                break;
+            }
+        }
     }
 
-    for (hash, record) in get_records(hashes)? {
+    for (hash, record) in records {
         let author = record.action().author().clone();
         if !is_player(&author) {
             continue;
@@ -248,8 +264,18 @@ pub fn load_facts(game_hash: &ActionHash, players: &Players) -> ExternResult<Fac
     Ok(facts.as_of(&my_pub_key()?, sys_time()?))
 }
 
+/// How many records of a game to hold in memory before looking at their size.
+const RECORDS_AT_ONCE: usize = 8;
+
+fn is_padded(record: &Record) -> bool {
+    match record.entry().as_option() {
+        Some(Entry::App(bytes)) => bytes.bytes().len() > MAX_RECORD_BYTES,
+        _ => false,
+    }
+}
+
 /// Like [`get_record`] for many at once: those that can be found.
-fn get_records(hashes: HashSet<ActionHash>) -> ExternResult<Vec<(ActionHash, Record)>> {
+fn get_records(hashes: &[ActionHash]) -> ExternResult<Vec<(ActionHash, Record)>> {
     let fetch = |hashes: &[ActionHash], options: GetOptions| {
         let inputs = hashes
             .iter()
@@ -269,9 +295,8 @@ fn get_records(hashes: HashSet<ActionHash>) -> ExternResult<Vec<(ActionHash, Rec
         missing
     };
 
-    let hashes: Vec<_> = hashes.into_iter().collect();
-    let records = fetch(&hashes, GetOptions::local())?;
-    let missing = keep(hashes, records);
+    let records = fetch(hashes, GetOptions::local())?;
+    let missing = keep(hashes.to_vec(), records);
     if !missing.is_empty() {
         // One failed request fails them all, and a player can link to records that
         // do not exist. So count a failure as "not here yet": those that did

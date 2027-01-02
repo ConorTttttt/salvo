@@ -876,8 +876,24 @@ mod tests {
         assert_eq!(state.winner, Some(game.alice_key()));
         assert_eq!(state.ended_by, Some(EndReason::Resigned));
         let again: Result<ActionHash, String> =
-            game.try_call(0, "resign_game", game_hash).await;
+            game.try_call(0, "resign_game", game_hash.clone()).await;
         assert!(again.is_err(), "it is already over");
+
+        // The winner still has to show that they did not deny any hits.
+        assert!(state.reveal_deadline.is_some());
+        let early: Result<ActionHash, String> =
+            game.try_call(1, "claim_timeout", game_hash.clone()).await;
+        assert!(early.unwrap_err().contains("still has time left"));
+        let reveal = RevealBoardInput {
+            game_hash: game_hash.clone(),
+            ships: right_fleet(),
+            salt: salt(1),
+        };
+        let _: ActionHash = game.call(0, "reveal_board", reveal).await;
+        game.sync().await;
+        let state = game.state(1, &game_hash).await;
+        assert_eq!(state.reveal_deadline, None);
+        assert_eq!(state.winner, Some(game.alice_key()));
     }
 
     // -----------------------------------------------------------------------
@@ -1037,6 +1053,31 @@ mod tests {
             .call(&game.alice.zome("raw"), "raw_flood", (game_hash.clone(), count))
             .await;
         // That many records take a while to spread.
+        await_consistency_s(300, [&game.alice, &game.bob])
+            .await
+            .expect("conductors failed to reach consistency");
+        for who in 0..2 {
+            let state = game.state(who, &game_hash).await;
+            assert_eq!(state.winner, Some(game.bob_key()));
+            assert_eq!(state.ended_by, Some(EndReason::RuleBroken));
+        }
+    }
+
+    /// Validation ignores fields it does not know, so a record can carry megabytes of
+    /// junk, and every read of the game would load it all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn padding_a_game_forfeits_it() {
+        let game = Game::setup_with(raw_dna_path()).await;
+        let game_hash = game.start(&right_fleet(), &left_fleet()).await;
+        game.play_turn(0, &game_hash, "A0", &left_fleet()).await;
+
+        let board = BoardCommitment {
+            game_hash: game_hash.clone(),
+            board_hash: compute_board_hash(&right_fleet(), &salt(1)),
+        };
+        let _: () = game.conductors[0]
+            .call(&game.alice.zome("raw"), "raw_padding", (board, 3u32, 1_000_000u32))
+            .await;
         await_consistency_s(300, [&game.alice, &game.bob])
             .await
             .expect("conductors failed to reach consistency");

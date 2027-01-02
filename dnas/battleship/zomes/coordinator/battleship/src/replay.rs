@@ -36,6 +36,10 @@ use hdk::prelude::*;
 /// board, 100 shots, 100 answers, a reveal, and at most a claim per turn.
 pub const MAX_RECORDS_PER_PLAYER: usize = 400;
 
+/// The largest record a player may attach. A real one takes a few hundred bytes, but
+/// validation ignores fields it does not know, so they can carry megabytes of junk.
+pub const MAX_RECORD_BYTES: usize = 4096;
+
 /// How far ahead of our clock an opponent's record may be dated, at least.
 pub const CLOCK_SKEW_SECS: u32 = 5 * 60;
 
@@ -60,7 +64,8 @@ pub struct Facts {
     pub reveals: Vec<Fact<BoardReveal>>,
     pub resignations: Vec<Fact<Resignation>>,
     pub claims: Vec<Fact<TimeoutClaim>>,
-    /// Players who attached more than [`MAX_RECORDS_PER_PLAYER`] records.
+    /// Players who attached more than [`MAX_RECORDS_PER_PLAYER`] records, or one larger
+    /// than [`MAX_RECORD_BYTES`].
     pub flooders: Vec<AgentPubKey>,
 }
 
@@ -313,7 +318,8 @@ fn conduct(facts: &Facts, agent: &AgentPubKey) -> Conduct {
     let mut c = Conduct::default();
     if facts.flooders.contains(agent) {
         c.violations.push(format!(
-            "attached more than {MAX_RECORDS_PER_PLAYER} records to the game"
+            "attached more than {MAX_RECORDS_PER_PLAYER} records to the game, or one of \
+             more than {MAX_RECORD_BYTES} bytes"
         ));
     }
 

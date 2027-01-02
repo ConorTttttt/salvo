@@ -57,7 +57,7 @@ play and audit cannot disagree. A game ends when:
 * **the records prove a player cheated** - they fired at a cell twice, sealed two
   boards, gave conflicting answers, revealed a board that does not match
   their commitment or their answers, or attached more than 400 records to the
-  game. That overrides the result.
+  game, or one of more than 4 KB. That overrides the result.
 
 ### Time limits
 
