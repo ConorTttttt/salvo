@@ -82,8 +82,9 @@ also ignores an opponent's claim dated in the future, and a move dated further
 ahead than the time limit (at least 5 minutes).
 
 That leaves one way to cheat on time: *holding back* a move until the limit has
-passed, then publishing it together with a claim. Nobody can prove when a record
-was sent. A slow player can likewise date a late move before the claim. Neither
+passed, then publishing it together with a claim. The opponent loses without ever
+seeing the move. This works with every limit, a week as well as a minute; a longer
+one only takes the cheat longer. Nobody can prove when a record was sent. A slow player can likewise date a late move before the claim. Neither
 works once a fleet has been sunk, nor in a game without a limit. In short games, both computers
 need to keep their clocks set automatically.
 

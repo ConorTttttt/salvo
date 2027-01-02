@@ -45,8 +45,9 @@ Finding each other can take a minute or so after opening the app.
 * A move can take several seconds to reach your opponent.
 * Peers find each other through Holochain's public test servers, which can be
   unavailable at times.
-* In a game with a short time limit, a modified app can still hold back a move until
-  your time is up. It cannot take back a game once the fleet has been sunk.
+* In any game with a time limit, a modified app can still hold back a move until your
+  time is up, and then win on time. It cannot take back a game once the fleet has been
+  sunk.
 * If your computer's clock is wrong by more than a few minutes, you can lose short
   games on time. Keep it set automatically.
 * Your ship layout is stored only on your device. If the app's data is deleted

@@ -239,6 +239,21 @@ fn no_timeout_before_both_boards_are_sealed() {
     assert_eq!(t.outcome(), None);
 }
 
+/// KNOWN HOLE, whatever the limit: the host keeps a move until the limit has passed,
+/// then sends it together with a claim. The guest never had a chance to reply, but
+/// the same records also come from a guest who was simply slow, and nothing in them
+/// tells the two apart. If this test fails, the hole is closed: update the README.
+#[test]
+fn a_held_back_move_still_wins_on_time() {
+    let week = i64::from(MAX_TURN_LIMIT_SECS);
+    let mut t = Table::new(Some(week));
+    t.commit(HOST, 1);
+    t.commit(GUEST, 2);
+    let held_back = t.fire(0, "A0", 3);
+    t.claim(HOST, &held_back, 3 + week);
+    assert_eq!(t.outcome(), won(HOST, EndReason::TurnTimeout));
+}
+
 /// Shot and claim are both dated a minute early, so that no reply can be in time.
 #[test]
 fn backdated_shot_does_not_shorten_the_opponents_time() {
